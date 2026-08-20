@@ -52,6 +52,9 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		Addr:              cfg.ListenAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go sessionJanitor(ctx, st, log)
@@ -82,6 +85,9 @@ func sessionJanitor(ctx context.Context, st *store.Store, log *slog.Logger) {
 	run := func() {
 		n, err := st.DeleteExpiredSessions(ctx, time.Now())
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
 			log.Warn("清理过期会话失败", "err", err)
 			return
 		}
