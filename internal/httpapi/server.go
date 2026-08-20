@@ -60,7 +60,11 @@ func NewRouter(d Deps) *gin.Engine {
 }
 
 // registerAPI 挂载 /api 下的路由；后续任务逐步填充。
-func registerAPI(api *gin.RouterGroup, d Deps) {}
+func registerAPI(api *gin.RouterGroup, d Deps) {
+	h := &handlers{store: d.Store}
+	api.GET("/me", h.getMe)
+	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
+}
 
 func healthz(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
