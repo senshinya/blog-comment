@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
@@ -46,4 +47,56 @@ func TestCreateComment_Errors(t *testing.T) {
 	assert.Equal(t, "rate_limited", errCode(t, w))
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 	assert.NotNil(t, decodeJSON[errorBody](t, w).Error.RetryAfter)
+}
+
+func TestThreadAndCounts(t *testing.T) {
+	e := newTestEnv(t)
+	alice, ck := e.loginAs(1, "alice")
+
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "title": "T", "body_md": "root"}, ck)
+	require.Equal(t, 201, w.Code)
+	root := decodeJSON[map[string]any](t, w)
+	rootID := int64(root["id"].(float64))
+
+	// 匿名读线程
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/post/", nil)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	th := decodeJSON[map[string]any](t, w)
+	page := th["page"].(map[string]any)
+	assert.Equal(t, "/post", page["key"])
+	assert.Equal(t, "T", page["title"])
+	assert.Equal(t, 1.0, th["total_comments"])
+	assert.Nil(t, th["next_cursor"])
+	comments := th["comments"].([]any)
+	require.Len(t, comments, 1)
+	_, hasMD := comments[0].(map[string]any)["body_md"]
+	assert.False(t, hasMD, "匿名看不到 body_md")
+
+	// 删除后无子评论 → 整条消失
+	require.NoError(t, e.store.SoftDeleteComment(context.Background(), rootID))
+	_ = alice
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/post", nil)
+	th = decodeJSON[map[string]any](t, w)
+	assert.Empty(t, th["comments"])
+	assert.Equal(t, 0.0, th["total_comments"])
+
+	// 空页面
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/nothing", nil)
+	require.Equal(t, 200, w.Code)
+	assert.Nil(t, decodeJSON[map[string]any](t, w)["page"])
+
+	// 参数错误
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/post&limit=abc", nil)
+	assert.Equal(t, 400, w.Code)
+	w = e.do(http.MethodGet, "/api/pages/thread?key=bad", nil)
+	assert.Equal(t, 400, w.Code)
+
+	// counts
+	w = e.do(http.MethodGet, "/api/pages/counts?key=/post&key=/other", nil)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	counts := decodeJSON[map[string]map[string]any](t, w)
+	assert.Equal(t, 0.0, counts["/post"]["comments"])
+	assert.Equal(t, map[string]any{}, counts["/other"]["reactions"])
+	w = e.do(http.MethodGet, "/api/pages/counts", nil)
+	assert.Equal(t, 400, w.Code)
 }

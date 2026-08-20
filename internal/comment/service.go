@@ -2,8 +2,10 @@ package comment
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -198,4 +200,201 @@ func (s *Service) view(c store.CommentWithUser, v *auth.Viewer, reactions map[st
 		cv.BodyMD = &md
 	}
 	return cv
+}
+
+const (
+	DefaultPageSize = 50
+	MaxPageSize     = 100
+	MaxCountKeys    = 50
+)
+
+type PageView struct {
+	ID              int64          `json:"id"`
+	Key             string         `json:"key"`
+	Title           string         `json:"title"`
+	Reactions       map[string]int `json:"reactions"`
+	ViewerReactions []string       `json:"viewer_reactions"`
+}
+
+type ThreadView struct {
+	Page          *PageView      `json:"page"`
+	Comments      []*CommentView `json:"comments"`
+	NextCursor    *string        `json:"next_cursor"`
+	TotalComments int            `json:"total_comments"`
+}
+
+func encodeCursor(c store.Cursor) string {
+	raw := c.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(c.ID, 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeCursor(s string) (*store.Cursor, error) {
+	if s == "" {
+		return nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	ts, idStr, ok := strings.Cut(string(raw), "|")
+	if !ok {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	return &store.Cursor{CreatedAt: at, ID: id}, nil
+}
+
+// reactionsFor 取一组目标的汇总与当前用户自己的 reaction。
+func (s *Service) reactionsFor(ctx context.Context, v *auth.Viewer, targets []store.Target) (map[store.Target]map[string]int, map[store.Target][]string, error) {
+	sums, err := s.store.ReactionSummaries(ctx, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	mine := map[store.Target][]string{}
+	if v.LoggedIn() {
+		mine, err = s.store.ViewerReactions(ctx, v.User.ID, targets)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return sums, mine, nil
+}
+
+// Thread 读取页面线程：顶层分页，子树整棵带。limit 为 0 用默认值。
+func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor string, limit int) (*ThreadView, error) {
+	key, err := NormalizeKey(rawKey)
+	if err != nil {
+		return nil, err
+	}
+	if limit == 0 {
+		limit = DefaultPageSize
+	}
+	if limit < 1 || limit > MaxPageSize {
+		return nil, apperr.Invalid("limit", fmt.Sprintf("必须在 1 到 %d 之间", MaxPageSize))
+	}
+	after, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, err
+	}
+
+	page, err := s.store.GetPageByKey(ctx, key)
+	if errors.Is(err, apperr.ErrNotFound) {
+		return &ThreadView{Comments: []*CommentView{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	roots, err := s.store.ListRootComments(ctx, page.ID, after, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	var next *string
+	if len(roots) > limit {
+		roots = roots[:limit]
+		last := roots[limit-1]
+		cur := encodeCursor(store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		next = &cur
+	}
+	rootIDs := make([]int64, len(roots))
+	for i, r := range roots {
+		rootIDs[i] = r.ID
+	}
+	desc, err := s.store.ListDescendants(ctx, rootIDs)
+	if err != nil {
+		return nil, err
+	}
+	flat := Assemble(roots, desc)
+
+	pageTarget := store.Target{Type: store.TargetPage, ID: page.ID}
+	targets := []store.Target{pageTarget}
+	for _, c := range flat {
+		if !c.Deleted() {
+			targets = append(targets, store.Target{Type: store.TargetComment, ID: c.ID})
+		}
+	}
+	sums, mine, err := s.reactionsFor(ctx, v, targets)
+	if err != nil {
+		return nil, err
+	}
+	total, err := s.store.CountPageComments(ctx, page.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	views := make([]*CommentView, 0, len(flat))
+	for _, c := range flat {
+		t := store.Target{Type: store.TargetComment, ID: c.ID}
+		views = append(views, s.view(c, v, sums[t], mine[t]))
+	}
+	return &ThreadView{
+		Page: &PageView{
+			ID: page.ID, Key: page.Key, Title: page.Title,
+			Reactions: emptyIfNil(sums[pageTarget]), ViewerReactions: emptySliceIfNil(mine[pageTarget]),
+		},
+		Comments:      views,
+		NextCursor:    next,
+		TotalComments: total,
+	}, nil
+}
+
+type CountView struct {
+	Comments  int            `json:"comments"`
+	Reactions map[string]int `json:"reactions"`
+}
+
+// Counts 批量返回页面的评论数与页面级 reaction 汇总；未知 key 给零值。
+func (s *Service) Counts(ctx context.Context, rawKeys []string) (map[string]CountView, error) {
+	if len(rawKeys) == 0 {
+		return nil, apperr.Invalid("key", "至少一个")
+	}
+	if len(rawKeys) > MaxCountKeys {
+		return nil, apperr.Invalid("key", fmt.Sprintf("一次最多 %d 个", MaxCountKeys))
+	}
+	seen := map[string]bool{}
+	keys := make([]string, 0, len(rawKeys))
+	for _, raw := range rawKeys {
+		k, err := NormalizeKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+
+	pages, err := s.store.GetPagesByKeys(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := s.store.CountCommentsByPageKeys(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]store.Target, 0, len(pages))
+	for _, p := range pages {
+		targets = append(targets, store.Target{Type: store.TargetPage, ID: p.ID})
+	}
+	sums, err := s.store.ReactionSummaries(ctx, targets)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]CountView, len(keys))
+	for _, k := range keys {
+		cv := CountView{Comments: counts[k], Reactions: map[string]int{}}
+		if p := pages[k]; p != nil {
+			cv.Reactions = emptyIfNil(sums[store.Target{Type: store.TargetPage, ID: p.ID}])
+		}
+		out[k] = cv
+	}
+	return out, nil
 }

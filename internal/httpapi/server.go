@@ -67,6 +67,8 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
 	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)
+	api.GET("/pages/thread", h.getThread)
+	api.GET("/pages/counts", h.getCounts)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

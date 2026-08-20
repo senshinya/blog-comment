@@ -2,6 +2,7 @@ package comment_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -210,4 +211,125 @@ func TestCreate_NotifierInTransaction(t *testing.T) {
 	assert.Equal(t, 1, n)
 	require.Len(t, rec.events, 2)
 	assert.Equal(t, root.ID, rec.events[1].Parent.ID)
+}
+
+func TestThread_PaginationAndViews(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	alice := mkUser(t, st, 1)
+	bob := mkUser(t, st, 2)
+	pg, err := st.UpsertPage(ctx, "/p", "P")
+	require.NoError(t, err)
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	mk := func(u *store.User, parent *int64, depth int, i int) *store.Comment {
+		at := base.Add(time.Duration(i) * time.Second)
+		c, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: pg.ID, ParentID: parent, UserID: u.ID, Depth: depth, BodyMD: "m", BodyHTML: "<p>m</p>", CreatedAt: &at})
+		require.NoError(t, err)
+		return c
+	}
+	r1 := mk(alice, nil, 0, 1)
+	r2 := mk(bob, nil, 0, 2)
+	r3 := mk(alice, nil, 0, 3)
+	c1 := mk(bob, &r1.ID, 1, 4)
+	mk(alice, &c1.ID, 2, 5)
+	require.NoError(t, st.SoftDeleteComment(ctx, c1.ID)) // 有活后代 → 占位
+	require.NoError(t, st.AddReaction(ctx, bob.ID, store.Target{Type: store.TargetPage, ID: pg.ID}, "heart"))
+	require.NoError(t, st.AddReaction(ctx, bob.ID, store.Target{Type: store.TargetComment, ID: r1.ID}, "+1"))
+
+	// 空页面
+	empty, err := svc.Thread(ctx, &auth.Viewer{}, "/none", "", 0)
+	require.NoError(t, err)
+	assert.Nil(t, empty.Page)
+	assert.Empty(t, empty.Comments)
+	assert.Nil(t, empty.NextCursor)
+	assert.Equal(t, 0, empty.TotalComments)
+
+	// 第一页：limit 2 → r1 及其子树 + r2
+	p1, err := svc.Thread(ctx, viewer(bob), "/p/", "", 2)
+	require.NoError(t, err)
+	require.NotNil(t, p1.Page)
+	assert.Equal(t, "/p", p1.Page.Key)
+	assert.Equal(t, map[string]int{"heart": 1}, p1.Page.Reactions)
+	assert.Equal(t, []string{"heart"}, p1.Page.ViewerReactions)
+	assert.Equal(t, 4, p1.TotalComments, "5 条减去 1 条已删除")
+	require.NotNil(t, p1.NextCursor)
+	got := make([]int64, 0)
+	for _, c := range p1.Comments {
+		got = append(got, c.ID)
+	}
+	assert.Equal(t, []int64{r1.ID, c1.ID, c1.ID + 1, r2.ID}, got)
+
+	assert.Equal(t, map[string]int{"+1": 1}, p1.Comments[0].Reactions)
+	assert.Equal(t, []string{"+1"}, p1.Comments[0].ViewerReactions)
+	assert.Nil(t, p1.Comments[0].BodyMD, "别人的评论不带源码")
+	assert.False(t, p1.Comments[0].CanEdit)
+	assert.True(t, p1.Comments[1].Deleted)
+	assert.NotNil(t, p1.Comments[3].BodyMD, "自己的带源码")
+	assert.True(t, p1.Comments[3].CanEdit)
+
+	// 第二页
+	p2, err := svc.Thread(ctx, viewer(bob), "/p", *p1.NextCursor, 2)
+	require.NoError(t, err)
+	require.Len(t, p2.Comments, 1)
+	assert.Equal(t, r3.ID, p2.Comments[0].ID)
+	assert.Nil(t, p2.NextCursor)
+
+	// 博主能删任何人的
+	owner := mkUser(t, st, ownerGitHubID)
+	po, err := svc.Thread(ctx, viewer(owner), "/p", "", 0)
+	require.NoError(t, err)
+	assert.True(t, po.Comments[0].CanDelete)
+	assert.False(t, po.Comments[0].CanEdit)
+
+	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "garbage", 0)
+	var v *apperr.Validation
+	assert.True(t, errors.As(err, &v))
+	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "", 101)
+	assert.True(t, errors.As(err, &v))
+}
+
+func TestThread_DeletedPlaceholderJSON(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	u := mkUser(t, st, 1)
+	root, err := svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/p", BodyMD: "root"})
+	require.NoError(t, err)
+	svc.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	_, err = svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/p", ParentID: &root.ID, BodyMD: "child"})
+	require.NoError(t, err)
+	require.NoError(t, st.SoftDeleteComment(ctx, root.ID))
+
+	th, err := svc.Thread(ctx, &auth.Viewer{}, "/p", "", 0)
+	require.NoError(t, err)
+	raw, err := json.Marshal(th.Comments[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`{"id":%d,"parent_id":null,"depth":0,"deleted":true}`, root.ID), string(raw))
+}
+
+func TestCounts(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	u := mkUser(t, st, 1)
+	pg, err := st.UpsertPage(ctx, "/a", "")
+	require.NoError(t, err)
+	for i := 0; i < 3; i++ {
+		_, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: pg.ID, UserID: u.ID, BodyMD: "x", BodyHTML: "x"})
+		require.NoError(t, err)
+	}
+	require.NoError(t, st.AddReaction(ctx, u.ID, store.Target{Type: store.TargetPage, ID: pg.ID}, "rocket"))
+
+	counts, err := svc.Counts(ctx, []string{"/a/", "/b"})
+	require.NoError(t, err)
+	assert.Equal(t, comment.CountView{Comments: 3, Reactions: map[string]int{"rocket": 1}}, counts["/a"])
+	assert.Equal(t, comment.CountView{Comments: 0, Reactions: map[string]int{}}, counts["/b"])
+
+	_, err = svc.Counts(ctx, nil)
+	var v *apperr.Validation
+	assert.True(t, errors.As(err, &v))
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = fmt.Sprintf("/k%d", i)
+	}
+	_, err = svc.Counts(ctx, many)
+	assert.True(t, errors.As(err, &v))
 }
