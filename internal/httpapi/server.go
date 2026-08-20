@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/senshinya/blog-comment/internal/auth"
+	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
 	"github.com/senshinya/blog-comment/internal/store"
 )
@@ -19,6 +20,7 @@ type Deps struct {
 	Store    *store.Store
 	Sessions *auth.Sessions
 	GitHub   *auth.GitHub
+	Comments *comment.Service
 	Log      *slog.Logger
 	Version  string
 }
@@ -61,9 +63,10 @@ func NewRouter(d Deps) *gin.Engine {
 
 // registerAPI 挂载 /api 下的路由；后续任务逐步填充。
 func registerAPI(api *gin.RouterGroup, d Deps) {
-	h := &handlers{store: d.Store}
+	h := &handlers{store: d.Store, comments: d.Comments}
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
+	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

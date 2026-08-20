@@ -7,12 +7,14 @@ import (
 
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/auth"
+	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
 // handlers 持有 handler 需要的依赖。
 type handlers struct {
-	store *store.Store
+	store    *store.Store
+	comments *comment.Service
 }
 
 type meUser struct {

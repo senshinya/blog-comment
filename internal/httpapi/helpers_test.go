@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/senshinya/blog-comment/internal/auth"
+	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
 	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
@@ -51,8 +52,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
 		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, Secret: cfg.SessionSecret,
 	}, st, sessions)
+	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
 	r := NewRouter(Deps{
-		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh,
+		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Version: "test",
 	})
 	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions}
