@@ -18,6 +18,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
+	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
 )
@@ -45,7 +46,14 @@ func testConfig() *config.Config {
 	}
 }
 
-func newTestEnv(t *testing.T) *testEnv {
+// envOption 在建 Deps 时按需覆盖依赖。
+type envOption func(*Deps)
+
+func withReactLimiter(l *ratelimit.Limiter) envOption {
+	return func(d *Deps) { d.ReactLimiter = l }
+}
+
+func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	t.Helper()
 	st := storetest.Open(t)
 	cfg := testConfig()
@@ -57,10 +65,14 @@ func newTestEnv(t *testing.T) *testEnv {
 	}, st, sessions)
 	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r := NewRouter(Deps{
+	d := Deps{
 		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc,
 		Log: log, Version: "test",
-	})
+	}
+	for _, o := range opts {
+		o(&d)
+	}
+	r := NewRouter(d)
 	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions, github: gh, comments: svc, log: log}
 }
 

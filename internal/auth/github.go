@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -24,6 +25,8 @@ import (
 const (
 	stateCookieName = "oauth_state"
 	stateTTL        = 10 * time.Minute
+	// maxGitHubBody 限制 GitHub API 响应体，避免异常上游把内存吃满。
+	maxGitHubBody = 1 << 20
 )
 
 type GitHubConfig struct {
@@ -213,7 +216,7 @@ func (g *GitHub) getJSON(ctx context.Context, token, path string, out any) error
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub %s 返回 %s", path, resp.Status)
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxGitHubBody)).Decode(out)
 }
 
 func (g *GitHub) fetchUser(ctx context.Context, token string) (*githubUser, error) {

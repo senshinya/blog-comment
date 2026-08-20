@@ -30,7 +30,7 @@ func TestNormalizeKey(t *testing.T) {
 }
 
 func TestNormalizeKey_Invalid(t *testing.T) {
-	for _, in := range []string{"", "a", "a/b", "/a/../b", "/a b", "/a\tb", "/" + strings.Repeat("x", 600)} {
+	for _, in := range []string{"", "a", "a/b", "/a/../b", "/a b", "/a\tb", "/\xff", "/" + strings.Repeat("x", 600)} {
 		_, err := NormalizeKey(in)
 		var v *apperr.Validation
 		require.True(t, errors.As(err, &v), "%q 应返回 Validation 错误", in)

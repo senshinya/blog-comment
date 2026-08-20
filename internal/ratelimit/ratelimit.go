@@ -23,10 +23,11 @@ type bucket struct {
 
 // New 创建限速器：每 window 内每个 key 最多 limit 次。
 func New(limit int, window time.Duration) *Limiter {
-	return newWithClock(limit, window, time.Now)
+	return NewWithClock(limit, window, time.Now)
 }
 
-func newWithClock(limit int, window time.Duration, now func() time.Time) *Limiter {
+// NewWithClock 同 New，但时钟可注入，便于写不依赖墙上时间的测试。
+func NewWithClock(limit int, window time.Duration, now func() time.Time) *Limiter {
 	return &Limiter{
 		limit:   float64(limit),
 		refill:  float64(limit) / window.Seconds(),

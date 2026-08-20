@@ -4,6 +4,7 @@ package comment
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/senshinya/blog-comment/internal/apperr"
 )
@@ -12,6 +13,9 @@ const MaxKeyLen = 512
 
 // NormalizeKey 把客户端传来的 pathname 规范化成 page key。
 func NormalizeKey(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", apperr.Invalid("key", "不是合法 UTF-8")
+	}
 	k := raw
 	if i := strings.IndexAny(k, "?#"); i >= 0 {
 		k = k[:i]

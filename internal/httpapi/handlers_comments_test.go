@@ -50,6 +50,13 @@ func TestCreateComment_Errors(t *testing.T) {
 	assert.NotNil(t, decodeJSON[errorBody](t, w).Error.RetryAfter)
 }
 
+func TestThread_InvalidUTF8Key(t *testing.T) {
+	e := newTestEnv(t)
+	w := e.do(http.MethodGet, "/api/pages/thread?key=/%FF", nil)
+	require.Equal(t, 400, w.Code, w.Body.String())
+	assert.Equal(t, "validation", errCode(t, w))
+}
+
 func TestThreadAndCounts(t *testing.T) {
 	e := newTestEnv(t)
 	alice, ck := e.loginAs(1, "alice")

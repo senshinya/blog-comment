@@ -2,10 +2,15 @@ package httpapi
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/ratelimit"
 )
 
 func TestReactions_PutDelete(t *testing.T) {
@@ -31,12 +36,21 @@ func TestReactions_PutDelete(t *testing.T) {
 }
 
 func TestReactions_RateLimited(t *testing.T) {
-	e := newTestEnv(t)
+	// 固定时钟：不管墙上时间跑多快，60 次之后都不会补回令牌。
+	fixed := time.Unix(1700000000, 0)
+	e := newTestEnv(t, withReactLimiter(ratelimit.NewWithClock(60, time.Minute, func() time.Time { return fixed })))
 	_, ck := e.loginAs(1, "alice")
-	var last int
+
+	var w *httptest.ResponseRecorder
 	for i := 0; i < 61; i++ {
-		w := e.do(http.MethodPut, "/api/reactions", map[string]any{"target_type": "page", "key": "/post", "emoji": "heart"}, ck)
-		last = w.Code
+		w = e.do(http.MethodPut, "/api/reactions", map[string]any{"target_type": "page", "key": "/post", "emoji": "heart"}, ck)
+		if i < 60 {
+			require.Equal(t, 200, w.Code, "第 %d 次应放行：%s", i+1, w.Body.String())
+		}
 	}
-	assert.Equal(t, 429, last)
+	require.Equal(t, 429, w.Code, w.Body.String())
+	assert.Equal(t, "rate_limited", errCode(t, w))
+	retry, err := strconv.Atoi(w.Header().Get("Retry-After"))
+	require.NoError(t, err, "Retry-After 必须存在且是整数")
+	assert.GreaterOrEqual(t, retry, 1)
 }

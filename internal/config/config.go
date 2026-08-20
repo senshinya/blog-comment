@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -163,10 +164,21 @@ func Load(lookup Lookup) (*Config, error) {
 	}
 
 	if v := get("TRUSTED_PROXIES"); v != "" {
+		entries := 0
 		for _, p := range strings.Split(v, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
 			}
+			entries++
+			if _, _, err := net.ParseCIDR(p); err != nil && net.ParseIP(p) == nil {
+				problem("TRUSTED_PROXIES: 无效的 IP/CIDR %q", p)
+				continue
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+		}
+		if entries == 0 {
+			problem("TRUSTED_PROXIES 已设置但没有有效条目")
 		}
 	} else {
 		cfg.TrustedProxies = append([]string(nil), defaultTrustedProxies...)

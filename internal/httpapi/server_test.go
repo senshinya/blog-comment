@@ -51,12 +51,14 @@ func TestCORS_PreflightAndHeaders(t *testing.T) {
 	assert.Contains(t, w.Header().Get("Access-Control-Allow-Methods"), "PATCH")
 	assert.Equal(t, "Content-Type", w.Header().Get("Access-Control-Allow-Headers"))
 	assert.Equal(t, "86400", w.Header().Get("Access-Control-Max-Age"))
+	assert.Equal(t, "Origin", w.Header().Get("Vary"))
 
 	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("Origin", "https://evil.example.com")
 	w = httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "非白名单 Origin 不给 CORS 头")
+	assert.Equal(t, "Origin", w.Header().Get("Vary"), "Vary 无条件带上，避免缓存串味")
 }
 
 func TestCheckOrigin_OnLogout(t *testing.T) {

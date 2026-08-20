@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
@@ -51,6 +52,24 @@ func Logger(log *slog.Logger) gin.HandlerFunc {
 	}
 }
 
+// Timeout 给单个请求的 context 加上限，超时后进行中的 DB 调用会立刻返回。
+func Timeout(d time.Duration) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), d)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+}
+
+// NoStore 让接口响应不被任何缓存留存（响应体因人而异）。
+func NoStore() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	}
+}
+
 func SecurityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
@@ -63,12 +82,12 @@ func SecurityHeaders() gin.HandlerFunc {
 // 预检请求在此直接返回 204。
 func CORS(siteOrigin string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		origin := c.GetHeader("Origin")
-		if origin == siteOrigin {
-			h := c.Writer.Header()
+		h := c.Writer.Header()
+		// 无条件带上：响应随 Origin 变化，缓存不能跨 Origin 复用。
+		h.Add("Vary", "Origin")
+		if origin := c.GetHeader("Origin"); origin == siteOrigin {
 			h.Set("Access-Control-Allow-Origin", siteOrigin)
 			h.Set("Access-Control-Allow-Credentials", "true")
-			h.Add("Vary", "Origin")
 			if c.Request.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")

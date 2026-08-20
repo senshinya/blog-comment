@@ -9,7 +9,7 @@ import (
 
 func TestLimiter_AllowAndRefill(t *testing.T) {
 	now := time.Unix(0, 0)
-	l := newWithClock(3, time.Minute, func() time.Time { return now })
+	l := NewWithClock(3, time.Minute, func() time.Time { return now })
 
 	for i := 0; i < 3; i++ {
 		ok, _ := l.Allow("a")
@@ -39,7 +39,7 @@ func TestLimiter_AllowAndRefill(t *testing.T) {
 
 func TestLimiter_SweepsIdleBuckets(t *testing.T) {
 	now := time.Unix(0, 0)
-	l := newWithClock(1, time.Minute, func() time.Time { return now })
+	l := NewWithClock(1, time.Minute, func() time.Time { return now })
 	l.Allow("idle")
 	now = now.Add(2 * time.Minute)
 	l.Allow("active")

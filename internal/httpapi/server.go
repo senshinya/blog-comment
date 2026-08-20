@@ -24,9 +24,15 @@ type Deps struct {
 	Comments *comment.Service
 	Log      *slog.Logger
 	Version  string
+	// ReactLimiter 为空时用默认的 60 次/分钟；测试可注入固定时钟的限速器。
+	ReactLimiter *ratelimit.Limiter
 }
 
-const maxBodyBytes = 64 << 10
+const (
+	maxBodyBytes = 64 << 10
+	// requestTimeout 是单个 API 请求的处理上限（设计文档 §10）。
+	requestTimeout = 5 * time.Second
+)
 
 // NewRouter 组装中间件链与路由表。
 func NewRouter(d Deps) *gin.Engine {
@@ -55,9 +61,10 @@ func NewRouter(d Deps) *gin.Engine {
 	r.GET("/healthz", healthz(d))
 	r.GET("/auth/github/login", d.GitHub.Login)
 	r.GET("/auth/github/callback", d.GitHub.Callback)
-	r.POST("/auth/logout", CheckOrigin(d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
+	// /auth/github/* 不加 Timeout：GitHub 往返自带 10s 客户端超时；/healthz 自己有 2s。
+	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigin(d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
 
-	api := r.Group("/api", CheckOrigin(d.Cfg.SiteOrigin))
+	api := r.Group("/api", Timeout(requestTimeout), NoStore(), CheckOrigin(d.Cfg.SiteOrigin))
 	registerAPI(api, d)
 
 	if d.Cfg.Development() {
@@ -68,10 +75,14 @@ func NewRouter(d Deps) *gin.Engine {
 
 // registerAPI 挂载 /api 下的路由；后续任务逐步填充。
 func registerAPI(api *gin.RouterGroup, d Deps) {
+	reactLimiter := d.ReactLimiter
+	if reactLimiter == nil {
+		reactLimiter = ratelimit.New(60, time.Minute)
+	}
 	h := &handlers{
 		store:        d.Store,
 		comments:     d.Comments,
-		reactLimiter: ratelimit.New(60, time.Minute),
+		reactLimiter: reactLimiter,
 	}
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)

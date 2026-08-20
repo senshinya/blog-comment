@@ -63,6 +63,24 @@ func TestLoad_Overrides(t *testing.T) {
 	assert.Equal(t, "me@example.com", cfg.OwnerEmail)
 }
 
+func TestLoad_TrustedProxies(t *testing.T) {
+	env := validEnv()
+	env["TRUSTED_PROXIES"] = "10.0.0.0/8, 192.168.1.1"
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.0/8", "192.168.1.1"}, cfg.TrustedProxies, "CIDR 与裸 IP 都接受")
+
+	env["TRUSTED_PROXIES"] = "10.0.0.0/8x"
+	_, err = Load(lookupFrom(env))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "TRUSTED_PROXIES")
+
+	env["TRUSTED_PROXIES"] = ","
+	_, err = Load(lookupFrom(env))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "TRUSTED_PROXIES")
+}
+
 func TestLoad_ReportsAllProblems(t *testing.T) {
 	env := validEnv()
 	delete(env, "DATABASE_URL")
