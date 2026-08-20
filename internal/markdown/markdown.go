@@ -77,5 +77,9 @@ func Render(src string) (string, error) {
 	if err := md.Convert([]byte(src), &buf); err != nil {
 		return "", err
 	}
-	return policy.SanitizeReader(&buf).String(), nil
+	var out bytes.Buffer
+	if err := policy.SanitizeReaderToWriter(&buf, &out); err != nil {
+		return "", err
+	}
+	return out.String(), nil
 }
