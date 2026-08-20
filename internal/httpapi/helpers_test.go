@@ -28,6 +28,9 @@ type testEnv struct {
 	store    *store.Store
 	cfg      *config.Config
 	sessions *auth.Sessions
+	github   *auth.GitHub
+	comments *comment.Service
+	log      *slog.Logger
 }
 
 func testConfig() *config.Config {
@@ -53,11 +56,12 @@ func newTestEnv(t *testing.T) *testEnv {
 		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, Secret: cfg.SessionSecret,
 	}, st, sessions)
 	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r := NewRouter(Deps{
 		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Version: "test",
+		Log: log, Version: "test",
 	})
-	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions}
+	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions, github: gh, comments: svc, log: log}
 }
 
 // do 发请求：非 GET 自动带 Origin；body 非 nil 时 JSON 编码并设 Content-Type。

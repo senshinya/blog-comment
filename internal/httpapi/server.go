@@ -59,6 +59,10 @@ func NewRouter(d Deps) *gin.Engine {
 
 	api := r.Group("/api", CheckOrigin(d.Cfg.SiteOrigin))
 	registerAPI(api, d)
+
+	if d.Cfg.Development() {
+		registerDev(r)
+	}
 	return r
 }
 

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>blog-comment 开发页</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin: .4rem 0; }
+  input, textarea { width: 100%; box-sizing: border-box; }
+  textarea { height: 6rem; }
+  pre { background: #f4f4f4; padding: .6rem; overflow: auto; max-height: 24rem; }
+  button { margin: .2rem .3rem .2rem 0; }
+</style>
+</head>
+<body>
+<h1>blog-comment 开发页</h1>
+<p>仅 ENV=development 时可见。需要 SITE_ORIGIN 与 PUBLIC_URL 同为本服务地址（如 http://localhost:8080）。</p>
+<p id="me">…</p>
+<p><a id="login" href="#">用 GitHub 登录</a> · <button id="logout">退出</button></p>
+
+<h2>评论</h2>
+<label>页面 key <input id="key" value="/dev-post"></label>
+<label>父评论 ID（可选）<input id="parent"></label>
+<label>内容 <textarea id="body">**hello** from /dev</textarea></label>
+<button id="post">发表</button>
+<button id="load">读取线程</button>
+<button id="react">给页面点 ❤️</button>
+<button id="unreact">取消 ❤️</button>
+
+<h2>结果</h2>
+<pre id="out"></pre>
+<script src="/dev/app.js"></script>
+</body>
+</html>
