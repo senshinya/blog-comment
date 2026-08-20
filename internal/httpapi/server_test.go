@@ -1,0 +1,88 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/auth"
+)
+
+func TestHealthz(t *testing.T) {
+	e := newTestEnv(t)
+	w := e.do(http.MethodGet, "/healthz", nil)
+	require.Equal(t, 200, w.Code)
+	body := decodeJSON[map[string]string](t, w)
+	assert.Equal(t, "ok", body["status"])
+	assert.Equal(t, "test", body["version"])
+	assert.NotEmpty(t, w.Header().Get("X-Request-ID"))
+	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "strict-origin-when-cross-origin", w.Header().Get("Referrer-Policy"))
+}
+
+func TestRequestID_Echoed(t *testing.T) {
+	e := newTestEnv(t)
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("X-Request-ID", "abc-123")
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, "abc-123", w.Header().Get("X-Request-ID"))
+}
+
+func TestCORS_PreflightAndHeaders(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
+	req.Header.Set("Origin", e.cfg.SiteOrigin)
+	req.Header.Set("Access-Control-Request-Method", "PATCH")
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, 204, w.Code)
+	assert.Equal(t, e.cfg.SiteOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
+	assert.Contains(t, w.Header().Get("Access-Control-Allow-Methods"), "PATCH")
+	assert.Equal(t, "Content-Type", w.Header().Get("Access-Control-Allow-Headers"))
+	assert.Equal(t, "86400", w.Header().Get("Access-Control-Max-Age"))
+
+	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	w = httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "非白名单 Origin 不给 CORS 头")
+}
+
+func TestCheckOrigin_OnLogout(t *testing.T) {
+	e := newTestEnv(t)
+	_, ck := e.loginAs(1, "alice")
+
+	// 没有 Origin → 403
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.AddCookie(ck)
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, 403, w.Code)
+	assert.Equal(t, "forbidden", errCode(t, w))
+
+	// Origin 正确但带了非 JSON 的 body → 403
+	req = httptest.NewRequest(http.MethodPost, "/auth/logout", strings.NewReader("a=b"))
+	req.Header.Set("Origin", e.cfg.SiteOrigin)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(ck)
+	w = httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, 403, w.Code)
+
+	// 正常退出
+	w = e.do(http.MethodPost, "/auth/logout", nil, ck)
+	require.Equal(t, 204, w.Code)
+	_, _, err := e.store.GetSession(context.Background(), auth.HashToken(ck.Value), time.Now())
+	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+}

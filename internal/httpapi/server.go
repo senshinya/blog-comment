@@ -1,0 +1,70 @@
+package httpapi
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/senshinya/blog-comment/internal/auth"
+	"github.com/senshinya/blog-comment/internal/config"
+	"github.com/senshinya/blog-comment/internal/store"
+)
+
+type Deps struct {
+	Cfg      *config.Config
+	Store    *store.Store
+	Sessions *auth.Sessions
+	GitHub   *auth.GitHub
+	Log      *slog.Logger
+	Version  string
+}
+
+const maxBodyBytes = 64 << 10
+
+// NewRouter 组装中间件链与路由表。
+func NewRouter(d Deps) *gin.Engine {
+	if d.Cfg.Development() {
+		gin.SetMode(gin.DebugMode)
+	} else {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	r := gin.New()
+	_ = r.SetTrustedProxies(d.Cfg.TrustedProxies)
+	r.Use(
+		gin.CustomRecovery(func(c *gin.Context, err any) { writeError(c, fmt.Errorf("panic: %v", err)) }),
+		RequestID(),
+		Logger(d.Log),
+		SecurityHeaders(),
+		CORS(d.Cfg.SiteOrigin),
+		MaxBody(maxBodyBytes),
+		d.Sessions.Middleware(),
+	)
+
+	r.GET("/healthz", healthz(d))
+	r.GET("/auth/github/login", d.GitHub.Login)
+	r.GET("/auth/github/callback", d.GitHub.Callback)
+	r.POST("/auth/logout", CheckOrigin(d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
+
+	api := r.Group("/api", CheckOrigin(d.Cfg.SiteOrigin))
+	registerAPI(api, d)
+	return r
+}
+
+// registerAPI 挂载 /api 下的路由；后续任务逐步填充。
+func registerAPI(api *gin.RouterGroup, d Deps) {}
+
+func healthz(d Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := d.Store.Ping(ctx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "down", "version": d.Version})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "version": d.Version})
+	}
+}

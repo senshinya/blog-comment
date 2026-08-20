@@ -1,0 +1,49 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/senshinya/blog-comment/internal/apperr"
+)
+
+func TestWriteError_Mapping(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{apperr.Invalid("key", "bad"), 400, "validation"},
+		{&apperr.RateLimited{RetryAfter: 9 * time.Second}, 429, "rate_limited"},
+		{apperr.ErrUnauthorized, 401, "unauthorized"},
+		{apperr.ErrBanned, 403, "banned"},
+		{apperr.ErrForbidden, 403, "forbidden"},
+		{apperr.ErrNotFound, 404, "not_found"},
+		{errors.New("boom"), 500, "internal"},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/x", nil)
+		c.Set(requestIDKey, "rid-1")
+		writeError(c, tc.err)
+		assert.Equal(t, tc.status, w.Code, tc.code)
+		body := decodeJSON[errorBody](t, w)
+		assert.Equal(t, tc.code, body.Error.Code)
+		assert.True(t, c.IsAborted())
+		switch tc.code {
+		case "rate_limited":
+			assert.Equal(t, "9", w.Header().Get("Retry-After"))
+			assert.Equal(t, 9, *body.Error.RetryAfter)
+		case "internal":
+			assert.Equal(t, "rid-1", body.Error.RequestID)
+			assert.NotContains(t, body.Error.Message, "boom", "内部错误细节不外泄")
+		}
+	}
+}
