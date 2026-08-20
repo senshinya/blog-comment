@@ -78,6 +78,11 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.DELETE("/comments/:id", RequireLogin(), RequireNotBanned(), h.deleteComment)
 	api.PUT("/reactions", RequireLogin(), RequireNotBanned(), h.react(true))
 	api.DELETE("/reactions", RequireLogin(), RequireNotBanned(), h.react(false))
+
+	admin := api.Group("/admin", RequireOwner())
+	admin.POST("/users/:id/ban", h.banUser)
+	admin.DELETE("/users/:id/ban", h.unbanUser)
+	admin.GET("/bans", h.listBans)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	MaxBodyChars  = 10000
-	MaxTitleChars = 200
-	MaxDepth      = 50
-	burstInterval = 15 * time.Second
-	hourlyLimit   = 20
+	MaxBodyChars   = 10000
+	MaxTitleChars  = 200
+	MaxDepth       = 50
+	MaxReasonChars = 500
+	burstInterval  = 15 * time.Second
+	hourlyLimit    = 20
 )
 
 // CreatedEvent 是评论创建成功后交给 Notifier 的上下文。
@@ -525,6 +526,90 @@ func (s *Service) Counts(ctx context.Context, rawKeys []string) (map[string]Coun
 			cv.Reactions = emptyIfNil(sums[store.Target{Type: store.TargetPage, ID: p.ID}])
 		}
 		out[k] = cv
+	}
+	return out, nil
+}
+
+// AdminUserView 是封禁相关接口返回的用户；刻意不含邮箱。
+type AdminUserView struct {
+	ID        int64      `json:"id"`
+	Login     string     `json:"login"`
+	Name      string     `json:"name"`
+	AvatarURL string     `json:"avatar_url"`
+	BannedAt  *time.Time `json:"banned_at"`
+	BanReason *string    `json:"ban_reason"`
+}
+
+func adminView(u *store.User) *AdminUserView {
+	return &AdminUserView{ID: u.ID, Login: u.Login, Name: u.Name, AvatarURL: u.AvatarURL, BannedAt: u.BannedAt, BanReason: u.BanReason}
+}
+
+func requireOwner(v *auth.Viewer) error {
+	if !v.LoggedIn() {
+		return apperr.ErrUnauthorized
+	}
+	if !v.IsOwner {
+		return apperr.ErrForbidden
+	}
+	return nil
+}
+
+// Ban 封禁用户；deleteComments 为真时同时软删除其全部评论。仅博主。
+func (s *Service) Ban(ctx context.Context, v *auth.Viewer, userID int64, reason string, deleteComments bool) (*AdminUserView, error) {
+	if err := requireOwner(v); err != nil {
+		return nil, err
+	}
+	if v.User.ID == userID {
+		return nil, apperr.Invalid("id", "不能封禁自己")
+	}
+	reason = strings.TrimSpace(reason)
+	if utf8.RuneCountInString(reason) > MaxReasonChars {
+		return nil, apperr.Invalid("reason", fmt.Sprintf("不能超过 %d 字符", MaxReasonChars))
+	}
+	var banned *store.User
+	err := s.store.Tx(ctx, func(tx *store.Store) error {
+		u, err := tx.BanUser(ctx, userID, reason)
+		if err != nil {
+			return err
+		}
+		if deleteComments {
+			if _, err := tx.SoftDeleteUserComments(ctx, userID); err != nil {
+				return err
+			}
+		}
+		banned = u
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return adminView(banned), nil
+}
+
+// Unban 解封；不恢复已删除的评论。仅博主。
+func (s *Service) Unban(ctx context.Context, v *auth.Viewer, userID int64) (*AdminUserView, error) {
+	if err := requireOwner(v); err != nil {
+		return nil, err
+	}
+	u, err := s.store.UnbanUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return adminView(u), nil
+}
+
+// ListBans 返回封禁名单。仅博主。
+func (s *Service) ListBans(ctx context.Context, v *auth.Viewer) ([]*AdminUserView, error) {
+	if err := requireOwner(v); err != nil {
+		return nil, err
+	}
+	users, err := s.store.ListBannedUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*AdminUserView, 0, len(users))
+	for i := range users {
+		out = append(out, adminView(&users[i]))
 	}
 	return out, nil
 }
