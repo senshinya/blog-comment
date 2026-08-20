@@ -1,0 +1,229 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/senshinya/blog-comment/internal/apperr"
+)
+
+type Comment struct {
+	ID           int64
+	PageID       int64
+	ParentID     *int64
+	UserID       int64
+	Depth        int
+	BodyMD       string
+	BodyHTML     string
+	CreatedAt    time.Time
+	EditedAt     *time.Time
+	DeletedAt    *time.Time
+	GitHubNodeID *string
+}
+
+func (c *Comment) Deleted() bool { return c.DeletedAt != nil }
+
+type CommentWithUser struct {
+	Comment
+	Author User
+}
+
+var commentColumns = []string{
+	"id", "page_id", "parent_id", "user_id", "depth", "body_md", "body_html",
+	"created_at", "edited_at", "deleted_at", "github_node_id",
+}
+
+func commentCols(alias string) string { return prefixCols(alias, commentColumns) }
+
+func (c *Comment) scanDests() []any {
+	return []any{
+		&c.ID, &c.PageID, &c.ParentID, &c.UserID, &c.Depth, &c.BodyMD, &c.BodyHTML,
+		&c.CreatedAt, &c.EditedAt, &c.DeletedAt, &c.GitHubNodeID,
+	}
+}
+
+func scanComment(row pgx.Row) (*Comment, error) {
+	var c Comment
+	if err := row.Scan(c.scanDests()...); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.ErrNotFound
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+func scanCommentsWithUsers(rows pgx.Rows) ([]CommentWithUser, error) {
+	defer rows.Close()
+	var out []CommentWithUser
+	for rows.Next() {
+		var cw CommentWithUser
+		if err := rows.Scan(append(cw.scanDests(), cw.Author.scanDests()...)...); err != nil {
+			return nil, err
+		}
+		out = append(out, cw)
+	}
+	return out, rows.Err()
+}
+
+type InsertCommentParams struct {
+	PageID       int64
+	ParentID     *int64
+	UserID       int64
+	Depth        int
+	BodyMD       string
+	BodyHTML     string
+	CreatedAt    *time.Time // nil → now()；导入器传原始时间
+	GitHubNodeID *string    // 仅导入器使用
+}
+
+func (s *Store) InsertComment(ctx context.Context, p InsertCommentParams) (*Comment, error) {
+	return scanComment(s.db.QueryRow(ctx, `
+		INSERT INTO comments (page_id, parent_id, user_id, depth, body_md, body_html, created_at, github_node_id)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8)
+		RETURNING `+commentCols("comments"),
+		p.PageID, p.ParentID, p.UserID, p.Depth, p.BodyMD, p.BodyHTML, p.CreatedAt, p.GitHubNodeID))
+}
+
+func (s *Store) GetComment(ctx context.Context, id int64) (*Comment, error) {
+	return scanComment(s.db.QueryRow(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.id = $1`, id))
+}
+
+func (s *Store) GetCommentWithUser(ctx context.Context, id int64) (*CommentWithUser, error) {
+	var cw CommentWithUser
+	err := s.db.QueryRow(ctx, `
+		SELECT `+commentCols("c")+`, `+userCols("u")+`
+		FROM comments c JOIN users u ON u.id = c.user_id
+		WHERE c.id = $1`, id).Scan(append(cw.scanDests(), cw.Author.scanDests()...)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &cw, nil
+}
+
+func (s *Store) UpdateCommentBody(ctx context.Context, id int64, bodyMD, bodyHTML string) (*Comment, error) {
+	return scanComment(s.db.QueryRow(ctx, `
+		UPDATE comments SET body_md = $2, body_html = $3, edited_at = now()
+		WHERE id = $1 AND deleted_at IS NULL
+		RETURNING `+commentCols("comments"), id, bodyMD, bodyHTML))
+}
+
+func (s *Store) SoftDeleteComment(ctx context.Context, id int64) error {
+	tag, err := s.db.Exec(ctx, `UPDATE comments SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SoftDeleteUserComments(ctx context.Context, userID int64) (int64, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE comments SET deleted_at = now() WHERE user_id = $1 AND deleted_at IS NULL`, userID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// UserCommentTimesSince 返回该用户自 since 起的评论时间（升序，含已删除），供限速判断。
+func (s *Store) UserCommentTimesSince(ctx context.Context, userID int64, since time.Time) ([]time.Time, error) {
+	rows, err := s.db.Query(ctx, `SELECT created_at FROM comments WHERE user_id = $1 AND created_at >= $2 ORDER BY created_at`, userID, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var t time.Time
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// Cursor 是顶层评论分页游标：上一页最后一条的 (created_at, id)。
+type Cursor struct {
+	CreatedAt time.Time
+	ID        int64
+}
+
+// ListRootComments 按 (created_at, id) 升序取顶层评论（含已删除），after 为 nil 表示从头开始。
+func (s *Store) ListRootComments(ctx context.Context, pageID int64, after *Cursor, limit int) ([]CommentWithUser, error) {
+	var cAt *time.Time
+	var cID *int64
+	if after != nil {
+		cAt, cID = &after.CreatedAt, &after.ID
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT `+commentCols("c")+`, `+userCols("u")+`
+		FROM comments c JOIN users u ON u.id = c.user_id
+		WHERE c.page_id = $1 AND c.parent_id IS NULL
+		  AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::bigint))
+		ORDER BY c.created_at, c.id
+		LIMIT $4`, pageID, cAt, cID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanCommentsWithUsers(rows)
+}
+
+// ListDescendants 用递归 CTE 取这些顶层评论的全部后代（含已删除），按 (created_at, id) 升序。
+func (s *Store) ListDescendants(ctx context.Context, rootIDs []int64) ([]CommentWithUser, error) {
+	if len(rootIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		WITH RECURSIVE sub AS (
+			SELECT c.* FROM comments c WHERE c.parent_id = ANY($1::bigint[])
+			UNION ALL
+			SELECT c.* FROM comments c JOIN sub ON c.parent_id = sub.id
+		)
+		SELECT `+commentCols("c")+`, `+userCols("u")+`
+		FROM sub c JOIN users u ON u.id = c.user_id
+		ORDER BY c.created_at, c.id`, rootIDs)
+	if err != nil {
+		return nil, err
+	}
+	return scanCommentsWithUsers(rows)
+}
+
+func (s *Store) CountPageComments(ctx context.Context, pageID int64) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM comments WHERE page_id = $1 AND deleted_at IS NULL`, pageID).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CountCommentsByPageKeys(ctx context.Context, keys []string) (map[string]int, error) {
+	out := map[string]int{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT p.key, COUNT(c.id)
+		FROM pages p LEFT JOIN comments c ON c.page_id = p.id AND c.deleted_at IS NULL
+		WHERE p.key = ANY($1::text[])
+		GROUP BY p.key`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var n int
+		if err := rows.Scan(&key, &n); err != nil {
+			return nil, err
+		}
+		out[key] = n
+	}
+	return out, rows.Err()
+}
