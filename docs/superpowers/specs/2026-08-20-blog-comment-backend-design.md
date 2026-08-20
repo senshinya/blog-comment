@@ -58,7 +58,8 @@ internal/
 migrations/      带序号的 SQL 文件，embed 进二进制
 Dockerfile       多阶段构建，最终镜像 distroless/static
 docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
-.github/workflows/ci.yml
+.github/workflows/ci.yml        测试与静态检查
+.github/workflows/docker.yml    构建并推送镜像到 GHCR
 ```
 
 ### 2.3 技术选型
@@ -102,6 +103,24 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 | `GITHUB_TOKEN` | 导入时必填 | `import-giscus` 调 GraphQL 用；公开仓库无需 scope |
 
 配置校验在启动时一次性完成，错误信息列出全部缺失或非法项。日志中不打印配置值。
+
+### 2.6 CI 与镜像自动构建
+
+两个 GitHub Actions workflow：
+
+**`ci.yml`** — push 与 pull request 触发：`go vet`、`golangci-lint`、`go test -race`（`services: postgres` 提供 `TEST_DATABASE_URL`）、`govulncheck`、`docker build`（只构建不推送，验证 Dockerfile）。
+
+**`docker.yml`** — push 到 `main` 与 `v*` tag 触发，`ci.yml` 通过后运行：
+
+- 推送到 `ghcr.io/senshinya/blog-comment`，认证用 workflow 自带的 `GITHUB_TOKEN`（`permissions: packages: write`），无需额外 secret。
+- 平台 `linux/amd64` 与 `linux/arm64`。Dockerfile 构建阶段用 `--platform=$BUILDPLATFORM` 在宿主架构上交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH`），不走 QEMU，两个架构加起来和单架构一样快。
+- 标签由 `docker/metadata-action` 生成：`main` 分支 → `latest` 与 `sha-<short>`；`v1.2.3` tag → `1.2.3`、`1.2`、`latest`。
+- `docker/setup-buildx-action` + `docker/build-push-action`，层缓存用 `cache-from/to: type=gha`。
+- 镜像带 OCI 标签（`org.opencontainers.image.source` 指向仓库、`revision`、`version`），二进制编译时注入 `-ldflags "-X main.version=…"`，`/healthz` 响应与启动日志里带版本号。
+
+**Dockerfile**：第一阶段 `golang:1.22-alpine` 下载依赖并编译静态二进制；第二阶段 `gcr.io/distroless/static-debian12:nonroot`，只复制二进制，非 root 运行，暴露 `8080`，`ENTRYPOINT ["/blog-comment"]`，`CMD ["serve"]`。镜像体积在 20 MB 以内。
+
+部署端只需 `docker pull ghcr.io/senshinya/blog-comment:latest` 并重启容器；镜像包含 migration，`AUTO_MIGRATE=true` 时启动即升级 schema。
 
 ## 3. 数据模型
 
@@ -584,7 +603,7 @@ reaction：Discussion 上的 → 页面级；comment / reply 上的 → 评论�
 | 邮件 worker | 内存 `Sender`。覆盖重试、退避、dead、发送前评论已删除 → cancelled |
 | 导入器 | 伪造 GraphQL server 回放 JSON fixture。覆盖两种分类映射、跳过非法标题、ghost 作者、邮箱三级解析、重跑幂等 |
 | 邮件模板 | golden file |
-| CI | `go vet`、`golangci-lint`、`go test -race`、`govulncheck`、`docker build` |
+| CI | 见 2.6：`ci.yml` 跑 `go vet`、`golangci-lint`、`go test -race`、`govulncheck`、`docker build`；`docker.yml` 推送多架构镜像到 GHCR |
 
 实现遵循 TDD：先写失败测试，再写实现。
 
