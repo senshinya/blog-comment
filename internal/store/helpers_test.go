@@ -23,3 +23,10 @@ func mkUser(t *testing.T, s *store.Store, githubID int64) *store.User {
 	require.NoError(t, err)
 	return u
 }
+
+func mkPage(t *testing.T, s *store.Store, key string) *store.Page {
+	t.Helper()
+	p, err := s.UpsertPage(context.Background(), key, "标题 "+key)
+	require.NoError(t, err)
+	return p
+}
