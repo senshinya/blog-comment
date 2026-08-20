@@ -4,3 +4,7 @@ linters:
   enable:
     - misspell
     - bodyclose
+  exclusions:
+    presets:
+      - std-error-handling
+      - common-false-positives
