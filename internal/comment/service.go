@@ -151,6 +151,66 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	return s.view(store.CommentWithUser{Comment: *created, Author: *v.User}, v, nil, nil), nil
 }
 
+// Edit 编辑自己的评论；博主也不能改别人的。
+func (s *Service) Edit(ctx context.Context, v *auth.Viewer, id int64, bodyMD string) (*CommentView, error) {
+	if !v.LoggedIn() {
+		return nil, apperr.ErrUnauthorized
+	}
+	if v.Banned() {
+		return nil, apperr.ErrBanned
+	}
+	body, err := validateBody(bodyMD)
+	if err != nil {
+		return nil, err
+	}
+	cw, err := s.store.GetCommentWithUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cw.Deleted() {
+		return nil, apperr.ErrNotFound
+	}
+	if !v.IsUser(cw.UserID) {
+		return nil, apperr.ErrForbidden
+	}
+	html, err := markdown.Render(body)
+	if err != nil {
+		return nil, fmt.Errorf("渲染 Markdown: %w", err)
+	}
+	updated, err := s.store.UpdateCommentBody(ctx, id, body, html)
+	if err != nil {
+		return nil, err
+	}
+	t := store.Target{Type: store.TargetComment, ID: id}
+	sums, mine, err := s.reactionsFor(ctx, v, []store.Target{t})
+	if err != nil {
+		return nil, err
+	}
+	return s.view(store.CommentWithUser{Comment: *updated, Author: cw.Author}, v, sums[t], mine[t]), nil
+}
+
+// Delete 软删除：作者（未封禁）或博主。
+func (s *Service) Delete(ctx context.Context, v *auth.Viewer, id int64) error {
+	if !v.LoggedIn() {
+		return apperr.ErrUnauthorized
+	}
+	c, err := s.store.GetComment(ctx, id)
+	if err != nil {
+		return err
+	}
+	if c.Deleted() {
+		return apperr.ErrNotFound
+	}
+	isAuthor := v.IsUser(c.UserID)
+	switch {
+	case isAuthor && v.Banned():
+		return apperr.ErrBanned
+	case !isAuthor && !v.IsOwner:
+		return apperr.ErrForbidden
+	}
+	return s.store.SoftDeleteComment(ctx, id)
+}
+
 // checkRate：15 秒内 1 条，1 小时内 20 条。统计含已删除评论，删了再发也不行。
 func (s *Service) checkRate(ctx context.Context, userID int64) error {
 	now := s.Now()

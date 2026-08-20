@@ -333,3 +333,62 @@ func TestCounts(t *testing.T) {
 	_, err = svc.Counts(ctx, many)
 	assert.True(t, errors.As(err, &v))
 }
+
+func TestEdit(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	alice := mkUser(t, st, 1)
+	bob := mkUser(t, st, 2)
+	owner := mkUser(t, st, ownerGitHubID)
+	c, err := svc.Create(ctx, viewer(alice), comment.CreateParams{Key: "/p", BodyMD: "v1"})
+	require.NoError(t, err)
+
+	edited, err := svc.Edit(ctx, viewer(alice), c.ID, "*v2*")
+	require.NoError(t, err)
+	assert.Contains(t, edited.BodyHTML, "<em>v2</em>")
+	assert.NotNil(t, edited.EditedAt)
+	assert.Equal(t, "*v2*", *edited.BodyMD)
+
+	_, err = svc.Edit(ctx, viewer(bob), c.ID, "hack")
+	assert.True(t, errors.Is(err, apperr.ErrForbidden))
+	_, err = svc.Edit(ctx, viewer(owner), c.ID, "owner cannot edit others")
+	assert.True(t, errors.Is(err, apperr.ErrForbidden), "博主也不能改别人的话")
+	_, err = svc.Edit(ctx, &auth.Viewer{}, c.ID, "x")
+	assert.True(t, errors.Is(err, apperr.ErrUnauthorized))
+	_, err = svc.Edit(ctx, viewer(alice), c.ID, "  ")
+	var v *apperr.Validation
+	assert.True(t, errors.As(err, &v))
+
+	require.NoError(t, st.SoftDeleteComment(ctx, c.ID))
+	_, err = svc.Edit(ctx, viewer(alice), c.ID, "after delete")
+	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+	_, err = svc.Edit(ctx, viewer(alice), 9999, "x")
+	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+}
+
+func TestDelete(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	alice := mkUser(t, st, 1)
+	bob := mkUser(t, st, 2)
+	owner := mkUser(t, st, ownerGitHubID)
+	a, err := svc.Create(ctx, viewer(alice), comment.CreateParams{Key: "/p", BodyMD: "a"})
+	require.NoError(t, err)
+	b, err := svc.Create(ctx, viewer(bob), comment.CreateParams{Key: "/p", BodyMD: "b"})
+	require.NoError(t, err)
+
+	assert.True(t, errors.Is(svc.Delete(ctx, viewer(bob), a.ID), apperr.ErrForbidden))
+	assert.True(t, errors.Is(svc.Delete(ctx, &auth.Viewer{}, a.ID), apperr.ErrUnauthorized))
+	require.NoError(t, svc.Delete(ctx, viewer(alice), a.ID), "作者删自己的")
+	require.NoError(t, svc.Delete(ctx, viewer(owner), b.ID), "博主删别人的")
+	assert.True(t, errors.Is(svc.Delete(ctx, viewer(alice), a.ID), apperr.ErrNotFound), "重复删除")
+	assert.True(t, errors.Is(svc.Delete(ctx, viewer(alice), 9999), apperr.ErrNotFound))
+
+	banned, err := st.BanUser(ctx, bob.ID, "")
+	require.NoError(t, err)
+	pg, err := st.GetPageByKey(ctx, "/p")
+	require.NoError(t, err)
+	c, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: pg.ID, UserID: bob.ID, BodyMD: "x", BodyHTML: "x"})
+	require.NoError(t, err)
+	assert.True(t, errors.Is(svc.Delete(ctx, viewer(banned), c.ID), apperr.ErrBanned), "被封禁者不能删自己的")
+}

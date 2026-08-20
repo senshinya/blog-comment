@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -99,4 +100,36 @@ func TestThreadAndCounts(t *testing.T) {
 	assert.Equal(t, map[string]any{}, counts["/other"]["reactions"])
 	w = e.do(http.MethodGet, "/api/pages/counts", nil)
 	assert.Equal(t, 400, w.Code)
+}
+
+func TestEditAndDeleteComment(t *testing.T) {
+	e := newTestEnv(t)
+	_, alice := e.loginAs(1, "alice")
+	_, bob := e.loginAs(2, "bob")
+	_, owner := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "v1"}, alice)
+	require.Equal(t, 201, w.Code)
+	id := int64(decodeJSON[map[string]any](t, w)["id"].(float64))
+	path := fmt.Sprintf("/api/comments/%d", id)
+
+	w = e.do(http.MethodPatch, path, map[string]any{"body_md": "v2"}, alice)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Contains(t, decodeJSON[map[string]any](t, w)["body_html"], "v2")
+
+	w = e.do(http.MethodPatch, path, map[string]any{"body_md": "v3"}, bob)
+	assert.Equal(t, 403, w.Code)
+	assert.Equal(t, "forbidden", errCode(t, w))
+
+	w = e.do(http.MethodPatch, "/api/comments/abc", map[string]any{"body_md": "v3"}, alice)
+	assert.Equal(t, 400, w.Code)
+
+	w = e.do(http.MethodDelete, path, nil, bob)
+	assert.Equal(t, 403, w.Code)
+	w = e.do(http.MethodDelete, path, nil, owner)
+	assert.Equal(t, 204, w.Code)
+	w = e.do(http.MethodDelete, path, nil, alice)
+	assert.Equal(t, 404, w.Code)
+	w = e.do(http.MethodDelete, path, nil)
+	assert.Equal(t, 401, w.Code)
 }

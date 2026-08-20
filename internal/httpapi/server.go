@@ -67,6 +67,8 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
 	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)
+	api.PATCH("/comments/:id", RequireLogin(), RequireNotBanned(), h.editComment)
+	api.DELETE("/comments/:id", RequireLogin(), RequireNotBanned(), h.deleteComment)
 	api.GET("/pages/thread", h.getThread)
 	api.GET("/pages/counts", h.getCounts)
 }

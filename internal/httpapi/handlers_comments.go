@@ -63,3 +63,48 @@ func (h *handlers) getCounts(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, view)
 }
+
+func parseID(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(c, apperr.Invalid("id", "必须是正整数"))
+		return 0, false
+	}
+	return id, true
+}
+
+type editCommentRequest struct {
+	BodyMD string `json:"body_md"`
+}
+
+// PATCH /api/comments/:id
+func (h *handlers) editComment(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	var req editCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, apperr.Invalid("body", "JSON 格式错误"))
+		return
+	}
+	view, err := h.comments.Edit(c.Request.Context(), auth.ViewerFrom(c), id, req.BodyMD)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+// DELETE /api/comments/:id
+func (h *handlers) deleteComment(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	if err := h.comments.Delete(c.Request.Context(), auth.ViewerFrom(c), id); err != nil {
+		writeError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
