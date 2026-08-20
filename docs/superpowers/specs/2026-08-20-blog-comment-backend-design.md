@@ -118,7 +118,7 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 - `docker/setup-buildx-action` + `docker/build-push-action`，层缓存用 `cache-from/to: type=gha`。
 - 镜像带 OCI 标签（`org.opencontainers.image.source` 指向仓库、`revision`、`version`），二进制编译时注入 `-ldflags "-X main.version=…"`，`/healthz` 响应与启动日志里带版本号。
 
-**Dockerfile**：第一阶段 `golang:1.22-alpine` 下载依赖并编译静态二进制；第二阶段 `gcr.io/distroless/static-debian12:nonroot`，只复制二进制，非 root 运行，暴露 `8080`，`ENTRYPOINT ["/blog-comment"]`，`CMD ["serve"]`。镜像体积在 20 MB 以内。
+**Dockerfile**：第一阶段 `golang:<当前 Go 版本>-alpine`（必须 ≥ go.mod 的 go 指令，目前为 1.26）下载依赖并编译静态二进制；第二阶段 `gcr.io/distroless/static-debian12:nonroot`，只复制二进制，非 root 运行，暴露 `8080`，`ENTRYPOINT ["/blog-comment"]`，`CMD ["serve"]`。镜像体积在 20 MB 以内。
 
 部署端只需 `docker pull ghcr.io/senshinya/blog-comment:latest` 并重启容器；镜像包含 migration，`AUTO_MIGRATE=true` 时启动即升级 schema。
 
