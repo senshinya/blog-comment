@@ -364,6 +364,11 @@ func TestEdit(t *testing.T) {
 	assert.True(t, errors.Is(err, apperr.ErrNotFound))
 	_, err = svc.Edit(ctx, viewer(alice), 9999, "x")
 	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+
+	bannedAlice, err := st.BanUser(ctx, alice.ID, "")
+	require.NoError(t, err)
+	_, err = svc.Edit(ctx, viewer(bannedAlice), c.ID, "still banned")
+	assert.True(t, errors.Is(err, apperr.ErrBanned), "被封禁的作者也不能改自己的")
 }
 
 func TestDelete(t *testing.T) {
@@ -391,4 +396,11 @@ func TestDelete(t *testing.T) {
 	c, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: pg.ID, UserID: bob.ID, BodyMD: "x", BodyHTML: "x"})
 	require.NoError(t, err)
 	assert.True(t, errors.Is(svc.Delete(ctx, viewer(banned), c.ID), apperr.ErrBanned), "被封禁者不能删自己的")
+
+	bannedOwner, err := st.BanUser(ctx, owner.ID, "")
+	require.NoError(t, err)
+	assert.True(t, errors.Is(svc.Delete(ctx, viewer(bannedOwner), c.ID), apperr.ErrBanned), "被封禁的博主也不能删别人的")
+	stillThere, err := st.GetComment(ctx, c.ID)
+	require.NoError(t, err)
+	assert.False(t, stillThere.Deleted(), "被拒绝的删除不应生效")
 }

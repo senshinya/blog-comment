@@ -202,10 +202,10 @@ func (s *Service) Delete(ctx context.Context, v *auth.Viewer, id int64) error {
 		return apperr.ErrNotFound
 	}
 	isAuthor := v.IsUser(c.UserID)
-	switch {
-	case isAuthor && v.Banned():
+	if v.Banned() {
 		return apperr.ErrBanned
-	case !isAuthor && !v.IsOwner:
+	}
+	if !isAuthor && !v.IsOwner {
 		return apperr.ErrForbidden
 	}
 	return s.store.SoftDeleteComment(ctx, id)
@@ -238,7 +238,7 @@ func (s *Service) view(c store.CommentWithUser, v *auth.Viewer, reactions map[st
 	}
 	isAuthor := v.IsUser(c.UserID)
 	canEdit := isAuthor && !v.Banned()
-	canDelete := canEdit || (v.LoggedIn() && v.IsOwner)
+	canDelete := !v.Banned() && (isAuthor || (v.LoggedIn() && v.IsOwner))
 	cv := &CommentView{
 		ID:       c.ID,
 		ParentID: c.ParentID,
