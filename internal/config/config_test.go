@@ -1,0 +1,80 @@
+package config
+
+import (
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func validEnv() map[string]string {
+	return map[string]string{
+		"DATABASE_URL":         "postgres://u:p@localhost:5432/db",
+		"SESSION_SECRET":       "0123456789abcdef0123456789abcdef",
+		"GITHUB_CLIENT_ID":     "id",
+		"GITHUB_CLIENT_SECRET": "secret",
+		"SITE_ORIGIN":          "https://blog.example.com",
+		"PUBLIC_URL":           "https://comment.example.com/",
+		"OWNER_GITHUB_ID":      "12345",
+		"SMTP_HOST":            "smtp.example.com",
+		"SMTP_PORT":            "587",
+		"SMTP_USERNAME":        "user",
+		"SMTP_PASSWORD":        "pass",
+		"SMTP_FROM":            "Blog <noreply@example.com>",
+	}
+}
+
+func lookupFrom(m map[string]string) Lookup {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func TestLoad_ValidWithDefaults(t *testing.T) {
+	cfg, err := Load(lookupFrom(validEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com", cfg.GitHubBaseURL)
+	assert.Equal(t, "https://api.github.com", cfg.GitHubAPIBaseURL)
+	assert.Equal(t, "https://comment.example.com", cfg.PublicURL, "末尾斜杠应被去掉")
+	assert.Equal(t, int64(12345), cfg.OwnerGitHubID)
+	assert.Equal(t, 587, cfg.SMTP.Port)
+	assert.True(t, cfg.CookieSecure)
+	assert.Equal(t, "production", cfg.Env)
+	assert.False(t, cfg.Development())
+	assert.Equal(t, ":8080", cfg.ListenAddr)
+	assert.True(t, cfg.AutoMigrate)
+	assert.Equal(t, slog.LevelInfo, cfg.LogLevel)
+	assert.Equal(t, []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}, cfg.TrustedProxies)
+	assert.Empty(t, cfg.OwnerEmail)
+}
+
+func TestLoad_Overrides(t *testing.T) {
+	env := validEnv()
+	env["COOKIE_SECURE"] = "false"
+	env["ENV"] = "development"
+	env["LOG_LEVEL"] = "debug"
+	env["TRUSTED_PROXIES"] = "10.1.0.0/16, 192.168.1.1/32"
+	env["OWNER_EMAIL"] = "me@example.com"
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.False(t, cfg.CookieSecure)
+	assert.True(t, cfg.Development())
+	assert.Equal(t, slog.LevelDebug, cfg.LogLevel)
+	assert.Equal(t, []string{"10.1.0.0/16", "192.168.1.1/32"}, cfg.TrustedProxies)
+	assert.Equal(t, "me@example.com", cfg.OwnerEmail)
+}
+
+func TestLoad_ReportsAllProblems(t *testing.T) {
+	env := validEnv()
+	delete(env, "DATABASE_URL")
+	delete(env, "SMTP_HOST")
+	env["SESSION_SECRET"] = "short"
+	env["ENV"] = "staging"
+	env["SITE_ORIGIN"] = "https://blog.example.com/path"
+	env["OWNER_GITHUB_ID"] = "abc"
+	_, err := Load(lookupFrom(env))
+	require.Error(t, err)
+	msg := err.Error()
+	for _, want := range []string{"DATABASE_URL", "SMTP_HOST", "SESSION_SECRET", "ENV", "SITE_ORIGIN", "OWNER_GITHUB_ID"} {
+		assert.Contains(t, msg, want)
+	}
+}
