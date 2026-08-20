@@ -51,8 +51,8 @@ func writeError(c *gin.Context, err error) {
 	}
 
 	body := errorBody{Error: errorDetail{Code: code, Message: msg, RetryAfter: retry}}
+	body.Error.RequestID = requestID(c)
 	if status == http.StatusInternalServerError {
-		body.Error.RequestID = requestID(c)
 		slog.Error("请求处理失败", "err", err, "request_id", body.Error.RequestID, "method", c.Request.Method, "path", c.Request.URL.Path)
 	}
 	c.AbortWithStatusJSON(status, body)

@@ -27,13 +27,18 @@ const maxBodyBytes = 64 << 10
 
 // NewRouter 组装中间件链与路由表。
 func NewRouter(d Deps) *gin.Engine {
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
 	if d.Cfg.Development() {
 		gin.SetMode(gin.DebugMode)
 	} else {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
-	_ = r.SetTrustedProxies(d.Cfg.TrustedProxies)
+	if err := r.SetTrustedProxies(d.Cfg.TrustedProxies); err != nil {
+		d.Log.Error("TRUSTED_PROXIES 解析失败", "err", err)
+	}
 	r.Use(
 		gin.CustomRecovery(func(c *gin.Context, err any) { writeError(c, fmt.Errorf("panic: %v", err)) }),
 		RequestID(),

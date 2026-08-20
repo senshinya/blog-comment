@@ -36,13 +36,13 @@ func TestWriteError_Mapping(t *testing.T) {
 		assert.Equal(t, tc.status, w.Code, tc.code)
 		body := decodeJSON[errorBody](t, w)
 		assert.Equal(t, tc.code, body.Error.Code)
+		assert.Equal(t, "rid-1", body.Error.RequestID, "每种错误响应体都应带 request_id，不止 500")
 		assert.True(t, c.IsAborted())
 		switch tc.code {
 		case "rate_limited":
 			assert.Equal(t, "9", w.Header().Get("Retry-After"))
 			assert.Equal(t, 9, *body.Error.RetryAfter)
 		case "internal":
-			assert.Equal(t, "rid-1", body.Error.RequestID)
 			assert.NotContains(t, body.Error.Message, "boom", "内部错误细节不外泄")
 		}
 	}
