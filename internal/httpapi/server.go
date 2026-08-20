@@ -12,6 +12,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
+	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
@@ -63,14 +64,20 @@ func NewRouter(d Deps) *gin.Engine {
 
 // registerAPI 挂载 /api 下的路由；后续任务逐步填充。
 func registerAPI(api *gin.RouterGroup, d Deps) {
-	h := &handlers{store: d.Store, comments: d.Comments}
+	h := &handlers{
+		store:        d.Store,
+		comments:     d.Comments,
+		reactLimiter: ratelimit.New(60, time.Minute),
+	}
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
+	api.GET("/pages/thread", h.getThread)
+	api.GET("/pages/counts", h.getCounts)
 	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)
 	api.PATCH("/comments/:id", RequireLogin(), RequireNotBanned(), h.editComment)
 	api.DELETE("/comments/:id", RequireLogin(), RequireNotBanned(), h.deleteComment)
-	api.GET("/pages/thread", h.getThread)
-	api.GET("/pages/counts", h.getCounts)
+	api.PUT("/reactions", RequireLogin(), RequireNotBanned(), h.react(true))
+	api.DELETE("/reactions", RequireLogin(), RequireNotBanned(), h.react(false))
 }
 
 func healthz(d Deps) gin.HandlerFunc {

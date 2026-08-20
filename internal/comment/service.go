@@ -262,6 +262,76 @@ func (s *Service) view(c store.CommentWithUser, v *auth.Viewer, reactions map[st
 	return cv
 }
 
+type ReactParams struct {
+	TargetType string // "page" | "comment"
+	TargetID   int64  // comment 时使用
+	Key        string // page 时使用
+	Title      string // page 时可选
+	Emoji      string
+}
+
+type ReactionView struct {
+	Reactions       map[string]int `json:"reactions"`
+	ViewerReactions []string       `json:"viewer_reactions"`
+}
+
+// React 添加（add=true）或移除某个 reaction，返回该目标最新汇总。幂等。
+func (s *Service) React(ctx context.Context, v *auth.Viewer, p ReactParams, add bool) (*ReactionView, error) {
+	if !v.LoggedIn() {
+		return nil, apperr.ErrUnauthorized
+	}
+	if v.Banned() {
+		return nil, apperr.ErrBanned
+	}
+	if !ValidEmoji(p.Emoji) {
+		return nil, apperr.Invalid("emoji", "不支持的表情")
+	}
+
+	var t store.Target
+	switch p.TargetType {
+	case string(store.TargetComment):
+		c, err := s.store.GetComment(ctx, p.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		if c.Deleted() {
+			return nil, apperr.ErrNotFound
+		}
+		t = store.Target{Type: store.TargetComment, ID: c.ID}
+	case string(store.TargetPage):
+		key, err := NormalizeKey(p.Key)
+		if err != nil {
+			return nil, err
+		}
+		title, err := validateTitle(p.Title)
+		if err != nil {
+			return nil, err
+		}
+		page, err := s.store.UpsertPage(ctx, key, title)
+		if err != nil {
+			return nil, err
+		}
+		t = store.Target{Type: store.TargetPage, ID: page.ID}
+	default:
+		return nil, apperr.Invalid("target_type", "只能是 page 或 comment")
+	}
+
+	var err error
+	if add {
+		err = s.store.AddReaction(ctx, v.User.ID, t, p.Emoji)
+	} else {
+		err = s.store.RemoveReaction(ctx, v.User.ID, t, p.Emoji)
+	}
+	if err != nil {
+		return nil, err
+	}
+	sums, mine, err := s.reactionsFor(ctx, v, []store.Target{t})
+	if err != nil {
+		return nil, err
+	}
+	return &ReactionView{Reactions: emptyIfNil(sums[t]), ViewerReactions: emptySliceIfNil(mine[t])}, nil
+}
+
 const (
 	DefaultPageSize = 50
 	MaxPageSize     = 100

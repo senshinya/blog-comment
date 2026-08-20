@@ -404,3 +404,57 @@ func TestDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, stillThere.Deleted(), "被拒绝的删除不应生效")
 }
+
+func TestReact(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	alice := mkUser(t, st, 1)
+	bob := mkUser(t, st, 2)
+
+	// 页面还不存在 → 顺手建
+	rv, err := svc.React(ctx, viewer(alice), comment.ReactParams{TargetType: "page", Key: "/new/", Title: "New", Emoji: "heart"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"heart": 1}, rv.Reactions)
+	assert.Equal(t, []string{"heart"}, rv.ViewerReactions)
+	page, err := st.GetPageByKey(ctx, "/new")
+	require.NoError(t, err)
+	assert.Equal(t, "New", page.Title)
+
+	rv, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "page", Key: "/new", Emoji: "heart"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"heart": 2}, rv.Reactions)
+	assert.Equal(t, []string{"heart"}, rv.ViewerReactions)
+
+	rv, err = svc.React(ctx, viewer(alice), comment.ReactParams{TargetType: "page", Key: "/new", Emoji: "heart"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"heart": 1}, rv.Reactions)
+	assert.Equal(t, []string{}, rv.ViewerReactions)
+	rv, err = svc.React(ctx, viewer(alice), comment.ReactParams{TargetType: "page", Key: "/new", Emoji: "heart"}, false)
+	require.NoError(t, err, "重复移除幂等")
+	assert.Equal(t, map[string]int{"heart": 1}, rv.Reactions)
+
+	// 评论级
+	c, err := svc.Create(ctx, viewer(alice), comment.CreateParams{Key: "/new", BodyMD: "x"})
+	require.NoError(t, err)
+	rv, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "comment", TargetID: c.ID, Emoji: "+1"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"+1": 1}, rv.Reactions)
+
+	// 错误
+	var v *apperr.Validation
+	_, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "comment", TargetID: c.ID, Emoji: "thumbsup"}, true)
+	assert.True(t, errors.As(err, &v))
+	_, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "star", TargetID: c.ID, Emoji: "+1"}, true)
+	assert.True(t, errors.As(err, &v))
+	_, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "comment", TargetID: 9999, Emoji: "+1"}, true)
+	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+	require.NoError(t, st.SoftDeleteComment(ctx, c.ID))
+	_, err = svc.React(ctx, viewer(bob), comment.ReactParams{TargetType: "comment", TargetID: c.ID, Emoji: "+1"}, true)
+	assert.True(t, errors.Is(err, apperr.ErrNotFound), "已删除评论不能点")
+	_, err = svc.React(ctx, &auth.Viewer{}, comment.ReactParams{TargetType: "page", Key: "/new", Emoji: "+1"}, true)
+	assert.True(t, errors.Is(err, apperr.ErrUnauthorized))
+	banned, err := st.BanUser(ctx, bob.ID, "")
+	require.NoError(t, err)
+	_, err = svc.React(ctx, viewer(banned), comment.ReactParams{TargetType: "page", Key: "/new", Emoji: "+1"}, true)
+	assert.True(t, errors.Is(err, apperr.ErrBanned))
+}

@@ -8,13 +8,15 @@ import (
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
+	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
 // handlers 持有 handler 需要的依赖。
 type handlers struct {
-	store    *store.Store
-	comments *comment.Service
+	store        *store.Store
+	comments     *comment.Service
+	reactLimiter *ratelimit.Limiter
 }
 
 type meUser struct {
