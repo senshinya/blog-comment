@@ -47,7 +47,10 @@ func (s *Store) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return s.db.QueryRow(ctx, sql, args...)
 }
 
-// Tx 在一个事务里执行 fn；fn 拿到的 Store 绑定该事务。
+// Tx 在一个事务里执行 fn；fn 拿到的 *Store 只有 Exec/Query/QueryRow（以及基于它们的
+// 各领域方法）绑定该事务，返回 error 即回滚，返回 nil 即提交。
+// 注意：该 *Store 上的 Close、Ping、Migrate 作用于共享的连接池而非事务，
+// 不得在 fn 内调用——Close 会关掉整个池。
 // 已处于事务中的 Store 再调用 Tx 时直接复用当前事务。
 func (s *Store) Tx(ctx context.Context, fn func(tx *Store) error) error {
 	if _, inTx := s.db.(pgx.Tx); inTx {

@@ -58,7 +58,7 @@ docker compose --profile app up -d --build
 | `LISTEN_ADDR` | 否，默认 `:8080` | HTTP 监听地址 |
 | `AUTO_MIGRATE` | 否，默认 `true` | 启动时是否自动执行 migration |
 | `LOG_LEVEL` | 否，默认 `info` | `debug`/`info`/`warn`/`error` |
-| `TRUSTED_PROXIES` | 否，默认 `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 反向代理 CIDR 列表，逗号分隔 |
+| `TRUSTED_PROXIES` | 否，默认 `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 反向代理 IP/CIDR 列表，逗号分隔；非法条目会导致启动失败，详见「部署」 |
 
 配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。
 
@@ -89,6 +89,14 @@ docker run -d --name blog-comment -p 8080:8080 --env-file .env ghcr.io/senshinya
 ```
 
 环境变量见上表。`AUTO_MIGRATE=true`（默认）时启动即执行 migration，无需单独跑 `migrate` 子命令。健康检查 `GET /healthz`，响应体带当前版本号。
+
+### 反向代理与 `TRUSTED_PROXIES`
+
+服务在反向代理后面时，`TRUSTED_PROXIES` 必须列出该代理的 IP 或 CIDR，`X-Forwarded-For` 才会被采信；否则所有请求的客户端 IP 都是代理自己的地址。登录限速（10 次/分钟）按客户端 IP 计数，一旦取不到真实 IP，全站访客会共用同一个桶，一个人多点几下就把其他人挡在门外。
+
+代理前面还挂着 Cloudflare 时，回源 IP 是 Cloudflare 的边缘节点：要么在代理层用 `CF-Connecting-IP` 覆写 `X-Forwarded-For`（推荐，列表只需信任本地代理），要么把 Cloudflare 的[公开 IP 段](https://www.cloudflare.com/ips/)一并写进 `TRUSTED_PROXIES`。
+
+`TRUSTED_PROXIES` 的每个条目在启动时校验，必须能被解析成 IP（如 `192.168.1.1`）或 CIDR（如 `10.0.0.0/8`）；出现非法条目、或设置了但一个有效条目都没有（例如只写了逗号），启动会直接失败并列出问题条目。
 
 ## 未实现的功能
 
