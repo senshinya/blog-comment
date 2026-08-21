@@ -29,6 +29,7 @@ func TestMapTitle(t *testing.T) {
 		{name: "invalid utf8", category: "Announcements", title: "/\xff", ok: false},
 		{name: "memo numeric", category: "Memos", title: "memo/12", want: "/memos/12", ok: true},
 		{name: "memo opaque id", category: "Memos", title: "memo/abc-DEF", want: "/memos/abc-DEF", ok: true},
+		{name: "memo underscore id", category: "Memos", title: "memo/abc_DEF", want: "/memos/abc_DEF", ok: true},
 		{name: "memo surrounding whitespace", category: "Memos", title: "  memo/12  ", want: "/memos/12", ok: true},
 		{name: "memo empty id", category: "Memos", title: "memo/", ok: false},
 		{name: "memo nested id", category: "Memos", title: "memo/a/b", ok: false},
@@ -37,7 +38,12 @@ func TestMapTitle(t *testing.T) {
 		{name: "memo blank in id", category: "Memos", title: "memo/a b", ok: false},
 		{name: "memo query would collide", category: "Memos", title: "memo/a?b", ok: false},
 		{name: "memo hash would collide", category: "Memos", title: "memo/a#b", ok: false},
+		{name: "memo dot", category: "Memos", title: "memo/.", ok: false},
 		{name: "memo parent segment", category: "Memos", title: "memo/..", ok: false},
+		{name: "memo percent encoded parent segment", category: "Memos", title: "memo/%2e%2e", ok: false},
+		{name: "memo percent escape", category: "Memos", title: "memo/%41", ok: false},
+		{name: "memo backslash", category: "Memos", title: `memo/a\b`, ok: false},
+		{name: "memo unicode", category: "Memos", title: "memo/你好", ok: false},
 	}
 
 	for _, tt := range tests {
@@ -45,6 +51,54 @@ func TestMapTitle(t *testing.T) {
 			t.Parallel()
 			got, ok := importer.MapTitle(tt.category, tt.title)
 			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestMapTitle_RejectsBrowserDotSegmentsAndBackslashes(t *testing.T) {
+	t.Parallel()
+
+	for _, title := range []string{
+		`/a\b`,
+		`/a/\../b`,
+		"/a/./b",
+		"/a/../b",
+		"/a/%2e/b",
+		"/a/%2E/b",
+		"/a/.%2e/b",
+		"/a/%2e./b",
+		"/a/%2e%2e/b",
+		"/a/%2E%2E/b",
+	} {
+		title := title
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			got, ok := importer.MapTitle("Announcements", title)
+			assert.False(t, ok)
+			assert.Empty(t, got)
+		})
+	}
+}
+
+func TestMapTitle_PreservesSafePercentEscapesAndNormalization(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		title string
+		want  string
+	}{
+		{title: "/a/%2F/b", want: "/a/%2F/b"},
+		{title: "/a/%5C/b", want: "/a/%5C/b"},
+		{title: "/a/foo%2e/b", want: "/a/foo%2e/b"},
+		{title: "/a/.../b", want: "/a/.../b"},
+		{title: "/a//b?next=/../unsafe#fragment", want: "/a/b"},
+	} {
+		tt := tt
+		t.Run(tt.title, func(t *testing.T) {
+			t.Parallel()
+			got, ok := importer.MapTitle("Announcements", tt.title)
+			assert.True(t, ok)
 			assert.Equal(t, tt.want, got)
 		})
 	}

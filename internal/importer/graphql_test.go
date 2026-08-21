@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -102,6 +103,52 @@ func TestGraphQLClient_DoAggregatesGraphQLErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "GraphQL GqlErr")
 	assert.Contains(t, err.Error(), "Could not resolve; second")
+}
+
+func TestGraphQLClient_DoBoundsGraphQLErrorCount(t *testing.T) {
+	t.Parallel()
+
+	messages := make([]string, 100)
+	for i := range messages {
+		messages[i] = "REPEATED"
+	}
+	err := doGraphQLError(t, "ManyErrors", messages)
+
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(err.Error()), 2048)
+	assert.LessOrEqual(t, strings.Count(err.Error(), "REPEATED"), 8)
+	assert.Contains(t, err.Error(), "more GraphQL errors")
+}
+
+func TestGraphQLClient_DoBoundsAndSanitizesGraphQLErrorMessage(t *testing.T) {
+	t.Parallel()
+
+	message := "line1\r\nline2\t\x00" + strings.Repeat("界", 1_000) + "TAIL_SECRET"
+	err := doGraphQLError(t, "LongError", []string{message})
+
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(err.Error()), 320)
+	assert.Contains(t, err.Error(), "line1  line2  ")
+	assert.NotContains(t, err.Error(), "TAIL_SECRET")
+	assert.True(t, utf8.ValidString(err.Error()))
+	for _, r := range err.Error() {
+		assert.False(t, unicode.IsControl(r), "error contains control rune %U", r)
+		assert.False(t, unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r), "error contains line separator %U", r)
+	}
+}
+
+func TestGraphQLClient_DoBoundsTotalGraphQLErrorText(t *testing.T) {
+	t.Parallel()
+
+	messages := make([]string, 8)
+	for i := range messages {
+		messages[i] = strings.Repeat("x", 1_000)
+	}
+	err := doGraphQLError(t, "TotalBound", messages)
+
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(err.Error()), 2048)
+	assert.Contains(t, err.Error(), "[truncated]")
 }
 
 func TestGraphQLClient_DoReportsBoundedHTTPError(t *testing.T) {
@@ -206,6 +253,25 @@ func TestGraphQLClient_DoRejectsInvalidEndpoint(t *testing.T) {
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func doGraphQLError(t *testing.T, operation string, messages []string) error {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		graphQLErrors := make([]map[string]string, len(messages))
+		for i, message := range messages {
+			graphQLErrors[i] = map[string]string{"message": message}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":   nil,
+			"errors": graphQLErrors,
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c := &importer.GraphQLClient{Endpoint: srv.URL, HTTP: srv.Client()}
+	return c.Do(context.Background(), operation, "query "+operation+" { viewer { login } }", nil, &struct{}{})
+}
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {

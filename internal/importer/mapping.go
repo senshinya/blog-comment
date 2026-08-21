@@ -15,7 +15,7 @@ const (
 	categoryMemos = "Memos"
 )
 
-var memoTitle = regexp.MustCompile(`^memo/([^/?#\s]+)$`)
+var memoTitle = regexp.MustCompile(`^memo/([A-Za-z0-9_-]+)$`)
 
 // MapTitle 把 Discussion 标题映射为 page.key：
 // 分类 Memos 用 giscus 的 specific 映射 `memo/<id>` → `/memos/<id>`；其他分类用 pathname 映射，
@@ -33,6 +33,9 @@ func MapTitle(category, title string) (string, bool) {
 		if !strings.HasPrefix(title, "/") {
 			return "", false
 		}
+		if !validPathnameTitle(title) {
+			return "", false
+		}
 		raw = title
 	}
 	key, err := comment.NormalizeKey(raw)
@@ -40,6 +43,25 @@ func MapTitle(category, title string) (string, bool) {
 		return "", false
 	}
 	return key, true
+}
+
+// validPathnameTitle 拒绝浏览器会按特殊 URL 语义重写的 pathname。
+// query/hash 由 NormalizeKey 丢弃，因此不参与 pathname 安全检查。
+func validPathnameTitle(title string) bool {
+	pathname := title
+	if i := strings.IndexAny(pathname, "?#"); i >= 0 {
+		pathname = pathname[:i]
+	}
+	if strings.Contains(pathname, `\`) {
+		return false
+	}
+	for _, segment := range strings.Split(pathname, "/") {
+		switch strings.ToLower(segment) {
+		case ".", "..", "%2e", ".%2e", "%2e.", "%2e%2e":
+			return false
+		}
+	}
+	return true
 }
 
 var reactionNames = map[string]string{
