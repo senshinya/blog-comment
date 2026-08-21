@@ -1,0 +1,84 @@
+package importer_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/senshinya/blog-comment/internal/importer"
+)
+
+func TestMapTitle(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		category string
+		title    string
+		want     string
+		ok       bool
+	}{
+		{name: "pathname", category: "Announcements", title: "/posts/hello", want: "/posts/hello", ok: true},
+		{name: "trailing slash", category: "Announcements", title: "/posts/hello/", want: "/posts/hello", ok: true},
+		{name: "whitespace query hash and duplicate slash", category: "Announcements", title: "  /a//b?x=1#h ", want: "/a/b", ok: true},
+		{name: "root", category: "Announcements", title: "/", want: "/", ok: true},
+		{name: "blank", category: "Announcements", title: "   ", ok: false},
+		{name: "missing leading slash", category: "Announcements", title: "posts/hello", ok: false},
+		{name: "memo syntax outside category", category: "Announcements", title: "memo/12", ok: false},
+		{name: "random title", category: "Announcements", title: "Some random title", ok: false},
+		{name: "invalid utf8", category: "Announcements", title: "/\xff", ok: false},
+		{name: "memo numeric", category: "Memos", title: "memo/12", want: "/memos/12", ok: true},
+		{name: "memo opaque id", category: "Memos", title: "memo/abc-DEF", want: "/memos/abc-DEF", ok: true},
+		{name: "memo surrounding whitespace", category: "Memos", title: "  memo/12  ", want: "/memos/12", ok: true},
+		{name: "memo empty id", category: "Memos", title: "memo/", ok: false},
+		{name: "memo nested id", category: "Memos", title: "memo/a/b", ok: false},
+		{name: "memo pathname", category: "Memos", title: "/memos/12", ok: false},
+		{name: "memo bare id", category: "Memos", title: "12", ok: false},
+		{name: "memo blank in id", category: "Memos", title: "memo/a b", ok: false},
+		{name: "memo query would collide", category: "Memos", title: "memo/a?b", ok: false},
+		{name: "memo hash would collide", category: "Memos", title: "memo/a#b", ok: false},
+		{name: "memo parent segment", category: "Memos", title: "memo/..", ok: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := importer.MapTitle(tt.category, tt.title)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestMapReaction(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]string{
+		"THUMBS_UP":   "+1",
+		"THUMBS_DOWN": "-1",
+		"LAUGH":       "laugh",
+		"HOORAY":      "hooray",
+		"CONFUSED":    "confused",
+		"HEART":       "heart",
+		"ROCKET":      "rocket",
+		"EYES":        "eyes",
+	}
+	for in, out := range want {
+		got, ok := importer.MapReaction(in)
+		assert.True(t, ok, in)
+		assert.Equal(t, out, got, in)
+	}
+	for _, in := range []string{"PARTY", "thumbs_up", " THUMBS_UP", ""} {
+		got, ok := importer.MapReaction(in)
+		assert.False(t, ok, in)
+		assert.Empty(t, got, in)
+	}
+}
+
+func TestGhostConstants(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, int64(10137), importer.GhostGitHubID)
+	assert.Equal(t, "ghost", importer.GhostLogin)
+	assert.Equal(t, "https://avatars.githubusercontent.com/u/10137", importer.GhostAvatarURL)
+}
