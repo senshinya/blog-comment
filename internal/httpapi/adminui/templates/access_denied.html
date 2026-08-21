@@ -1,0 +1,23 @@
+{{define "access_denied.html"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>无法进入 · 评论管理</title>
+  <link rel="stylesheet" href="{{.CSSPath}}">
+</head>
+<body class="auth-page">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <main class="auth-main page-enter" id="main-content" tabindex="-1">
+    <div class="auth-signature is-denied" aria-hidden="true"><span>403</span><i></i></div>
+    <p class="eyebrow">Access denied</p>
+    <h1>这个账号没有管理权限</h1>
+    <p class="auth-intro">请使用站长 GitHub 账号重新登录，或返回博客继续浏览。</p>
+    <div class="auth-actions">
+      <a class="button button-primary" href="/admin/login">更换 GitHub 账号</a>
+      <a class="button button-quiet" href="{{.SiteOrigin}}">返回博客</a>
+    </div>
+  </main>
+</body>
+</html>{{end}}

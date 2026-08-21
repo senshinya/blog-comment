@@ -1,0 +1,21 @@
+{{define "login.html"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>站长登录 · 评论管理</title>
+  <link rel="stylesheet" href="{{.CSSPath}}">
+</head>
+<body class="auth-page">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <main class="auth-main page-enter" id="main-content" tabindex="-1">
+    <div class="auth-signature" aria-hidden="true"><span>评</span><i></i></div>
+    <p class="eyebrow">Owner access</p>
+    <h1>站长控制面板</h1>
+    <p class="auth-intro">查看评论、邮件与维护任务。只有配置的 GitHub 站长账号可以进入。</p>
+    <a class="button button-primary" href="/admin/login">使用 GitHub 登录</a>
+    <p class="auth-note">登录仅用于验证站长身份，不会授权其他 GitHub 仓库操作。</p>
+  </main>
+</body>
+</html>{{end}}

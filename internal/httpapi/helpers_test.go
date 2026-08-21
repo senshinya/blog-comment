@@ -53,6 +53,10 @@ func withReactLimiter(l *ratelimit.Limiter) envOption {
 	return func(d *Deps) { d.ReactLimiter = l }
 }
 
+func withLogger(log *slog.Logger) envOption {
+	return func(d *Deps) { d.Log = log }
+}
+
 func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	t.Helper()
 	st := storetest.Open(t)
@@ -76,8 +80,13 @@ func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions, github: gh, comments: svc, log: log}
 }
 
-// do 发请求：非 GET 自动带 Origin；body 非 nil 时 JSON 编码并设 Content-Type。
+// do 发请求：默认使用 SITE_ORIGIN；body 非 nil 时 JSON 编码并设 Content-Type。
 func (e *testEnv) do(method, path string, body any, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	return e.doFrom(method, path, body, e.cfg.SiteOrigin, cookies...)
+}
+
+// doFrom 发请求并允许测试显式指定 Origin；空字符串表示不发送 Origin。
+func (e *testEnv) doFrom(method, path string, body any, origin string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -89,8 +98,8 @@ func (e *testEnv) do(method, path string, body any, cookies ...*http.Cookie) *ht
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if method != http.MethodGet {
-		req.Header.Set("Origin", e.cfg.SiteOrigin)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
 	}
 	for _, ck := range cookies {
 		req.AddCookie(ck)

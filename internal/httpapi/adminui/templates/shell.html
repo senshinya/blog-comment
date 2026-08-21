@@ -1,0 +1,52 @@
+{{define "shell.html"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>概览 · 评论管理</title>
+  <link rel="stylesheet" href="{{.CSSPath}}">
+  <script src="{{.JSPath}}" defer></script>
+</head>
+<body data-admin-page="overview">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">
+    <aside class="admin-sidebar" aria-label="管理导航">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">评</span>
+        <span><strong>评论管理</strong><small>Owner console</small></span>
+      </div>
+      <button class="button button-quiet mobile-logout" type="button" data-logout data-mobile-logout>退出</button>
+      <nav class="admin-nav" aria-label="主要导航">
+        <a class="is-active" href="/admin" aria-current="page"><span>概览</span><small>01</small></a>
+        <a href="/admin/comments"><span>评论</span><small>02</small></a>
+        <a href="/admin/users"><span>用户</span><small>03</small></a>
+        <a href="/admin/outbox"><span>邮件</span><small>04</small></a>
+        <a href="/admin/jobs"><span>维护</span><small>05</small></a>
+        <a href="/admin/system"><span>系统</span><small>06</small></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="viewer">
+          {{if .AvatarURL}}<span class="viewer-avatar"><img data-avatar src="{{.AvatarURL}}" width="36" height="36" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"><span data-avatar-fallback hidden class="avatar-fallback" aria-hidden="true">{{.Initial}}</span></span>{{else}}<span class="avatar-fallback" aria-hidden="true">{{.Initial}}</span>{{end}}
+          <span class="viewer-copy"><strong>{{.ViewerName}}</strong><small>@{{.ViewerLogin}}</small></span>
+        </div>
+        <button class="button button-quiet" type="button" data-logout>退出</button>
+      </div>
+    </aside>
+    <main class="admin-main" id="main-content" tabindex="-1">
+      <header class="page-heading page-enter">
+        <div><p class="eyebrow">运行状态</p><h1>概览</h1></div>
+        <span class="status-pill"><span aria-hidden="true"></span>控制面板已就绪</span>
+      </header>
+      <section class="placeholder-ledger page-enter" aria-labelledby="workspace-title">
+        <div class="ledger-index" aria-hidden="true">00</div>
+        <div>
+          <h2 id="workspace-title">工作台已就绪</h2>
+          <p>统计、待处理邮件与维护任务会在接下来的模块中接入。当前入口已经启用 owner 鉴权与安全响应策略。</p>
+        </div>
+      </section>
+      <footer class="workspace-footer"><span>blog-comment</span><a href="{{.SiteOrigin}}">返回博客</a></footer>
+    </main>
+  </div>
+</body>
+</html>{{end}}

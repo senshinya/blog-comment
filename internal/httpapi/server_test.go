@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,4 +88,28 @@ func TestCheckOrigin_OnLogout(t *testing.T) {
 	require.Equal(t, 204, w.Code)
 	_, _, err := e.store.GetSession(context.Background(), auth.HashToken(ck.Value), time.Now())
 	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+}
+
+func TestAdminOrigin_AcceptsOnlyBothConfiguredExactOrigins(t *testing.T) {
+	e := newTestEnv(t)
+	user, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+	path := fmt.Sprintf("/api/admin/users/%d/ban", user.ID+99)
+
+	for _, origin := range []string{e.cfg.SiteOrigin, e.cfg.PublicURL} {
+		w := e.doFrom(http.MethodPost, path, map[string]any{"reason": "x"}, origin, ownerCookie)
+		assert.NotEqual(t, http.StatusForbidden, w.Code, origin)
+	}
+	for _, origin := range []string{"", e.cfg.PublicURL + ".evil.test", "https://evil-" + strings.TrimPrefix(e.cfg.PublicURL, "https://"), "https://evil.example"} {
+		w := e.doFrom(http.MethodPost, path, map[string]any{"reason": "x"}, origin, ownerCookie)
+		assert.Equal(t, http.StatusForbidden, w.Code, origin)
+	}
+}
+
+func TestLogout_AcceptsBothConfiguredExactOrigins(t *testing.T) {
+	e := newTestEnv(t)
+	for i, origin := range []string{e.cfg.SiteOrigin, e.cfg.PublicURL} {
+		_, cookie := e.loginAs(int64(10+i), fmt.Sprintf("user-%d", i))
+		w := e.doFrom(http.MethodPost, "/auth/logout", nil, origin, cookie)
+		assert.Equal(t, http.StatusNoContent, w.Code, origin)
+	}
 }

@@ -103,15 +103,21 @@ func CORS(siteOrigin string) gin.HandlerFunc {
 	}
 }
 
-// CheckOrigin：非 GET/HEAD/OPTIONS 必须 Origin == siteOrigin；带 body 的必须是 application/json。
-func CheckOrigin(siteOrigin string) gin.HandlerFunc {
+// CheckOrigins 要求非安全方法来自明确配置的精确 Origin；带 body 的请求必须使用 JSON。
+func CheckOrigins(origins ...string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		if origin != "" {
+			allowed[origin] = struct{}{}
+		}
+	}
 	return func(c *gin.Context) {
 		switch c.Request.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			c.Next()
 			return
 		}
-		if c.GetHeader("Origin") != siteOrigin {
+		if _, ok := allowed[c.GetHeader("Origin")]; !ok {
 			writeError(c, apperr.ErrForbidden)
 			return
 		}
@@ -122,6 +128,9 @@ func CheckOrigin(siteOrigin string) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// CheckOrigin 是单一可信来源的兼容包装。
+func CheckOrigin(origin string) gin.HandlerFunc { return CheckOrigins(origin) }
 
 // MaxBody 限制请求体大小；超出时后续 JSON 解析会报错并映射为 validation。
 func MaxBody(n int64) gin.HandlerFunc {

@@ -68,10 +68,15 @@ func NewRouter(d Deps) *gin.Engine {
 	r.GET("/auth/github/login", d.GitHub.Login)
 	r.GET("/auth/github/callback", d.GitHub.Callback)
 	// /auth/github/* 不加 Timeout：GitHub 往返自带 10s 客户端超时；/healthz 自己有 2s。
-	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigin(d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
+	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigins(d.Cfg.PublicURL, d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
 
-	api := r.Group("/api", Timeout(requestTimeout), NoStore(), CheckOrigin(d.Cfg.SiteOrigin))
-	registerAPI(api, d)
+	registerAdminPages(r, d)
+
+	api := r.Group("/api", Timeout(requestTimeout), NoStore())
+	publicAPI := api.Group("", CheckOrigin(d.Cfg.SiteOrigin))
+	registerAPI(publicAPI, d)
+	adminAPI := api.Group("/admin", CheckOrigins(d.Cfg.PublicURL, d.Cfg.SiteOrigin), RequireOwner())
+	registerAdminAPI(adminAPI, d)
 
 	if d.Cfg.Development() {
 		registerDev(r)
@@ -99,8 +104,10 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.DELETE("/comments/:id", RequireLogin(), RequireNotBanned(), h.deleteComment)
 	api.PUT("/reactions", RequireLogin(), RequireNotBanned(), h.react(true))
 	api.DELETE("/reactions", RequireLogin(), RequireNotBanned(), h.react(false))
+}
 
-	admin := api.Group("/admin", RequireOwner())
+func registerAdminAPI(admin *gin.RouterGroup, d Deps) {
+	h := &handlers{store: d.Store, comments: d.Comments}
 	admin.POST("/users/:id/ban", h.banUser)
 	admin.DELETE("/users/:id/ban", h.unbanUser)
 	admin.GET("/bans", h.listBans)
