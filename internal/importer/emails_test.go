@@ -115,7 +115,7 @@ func TestEmailResolver_CommitQueryAndVariables(t *testing.T) {
 func TestEmailResolver_CommitModeNormalizesBeforeCountingAndFiltersNoreply(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		response := commitEmailsResponse(
-			[]string{" Winner@Example.COM ", "123@USERS.NOREPLY.GITHUB.COM", "", "other@example.com"},
+			[]string{" winner@Example.COM ", "123@USERS.NOREPLY.GITHUB.COM", "", "other@example.com"},
 			[]string{"winner@example.com"},
 			nil,
 		)
@@ -132,9 +132,29 @@ func TestEmailResolver_CommitModeNormalizesBeforeCountingAndFiltersNoreply(t *te
 	assert.Equal(t, "commit", *got.Source)
 }
 
+func TestEmailResolver_CommitModePreservesLocalPartCaseAndNormalizesDomain(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := commitEmailsResponse([]string{
+			" CaseSensitive@EXAMPLE.COM ",
+			"CaseSensitive@example.com",
+			"casesensitive@example.com",
+		})
+		assert.NoError(t, json.NewEncoder(w).Encode(response))
+	}))
+	defer srv.Close()
+
+	resolver := newEmailResolver(&GraphQLClient{Endpoint: srv.URL, HTTP: srv.Client()}, discardLogger())
+	got := resolver.Resolve(context.Background(), ghUser{ID: "U-case", Login: "case-sensitive"})
+
+	require.NotNil(t, got.Email)
+	require.NotNil(t, got.Source)
+	assert.Equal(t, "CaseSensitive@example.com", *got.Email)
+	assert.Equal(t, "commit", *got.Source)
+}
+
 func TestEmailResolver_CommitTieUsesLexicographicallySmallestAddress(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		assert.NoError(t, json.NewEncoder(w).Encode(commitEmailsResponse([]string{"z@example.com", "A@example.com"})))
+		assert.NoError(t, json.NewEncoder(w).Encode(commitEmailsResponse([]string{"z@example.com", "a@EXAMPLE.COM"})))
 	}))
 	defer srv.Close()
 

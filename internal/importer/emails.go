@@ -108,9 +108,13 @@ func (r *emailResolver) resolve(ctx context.Context, u ghUser) resolvedEmail {
 			continue
 		}
 		for _, commit := range repository.DefaultBranchRef.Target.History.Nodes {
-			email := strings.ToLower(strings.TrimSpace(commit.Author.Email))
-			if email == "" || strings.HasSuffix(email, "@users.noreply.github.com") {
+			email := strings.TrimSpace(commit.Author.Email)
+			comparison := strings.ToLower(email)
+			if email == "" || strings.HasSuffix(comparison, "@users.noreply.github.com") {
 				continue
+			}
+			if at := strings.LastIndexByte(email, '@'); at >= 0 {
+				email = email[:at+1] + strings.ToLower(email[at+1:])
 			}
 			counts[email]++
 		}
