@@ -77,15 +77,74 @@ type InsertCommentParams struct {
 	BodyMD       string
 	BodyHTML     string
 	CreatedAt    *time.Time // nil → now()；导入器传原始时间
+	EditedAt     *time.Time // 仅导入器使用（lastEditedAt）
 	GitHubNodeID *string    // 仅导入器使用
 }
 
 func (s *Store) InsertComment(ctx context.Context, p InsertCommentParams) (*Comment, error) {
 	return scanComment(s.db.QueryRow(ctx, `
-		INSERT INTO comments (page_id, parent_id, user_id, depth, body_md, body_html, created_at, github_node_id)
-		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8)
+		INSERT INTO comments (page_id, parent_id, user_id, depth, body_md, body_html, created_at, github_node_id, edited_at)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9)
 		RETURNING `+commentCols("comments"),
-		p.PageID, p.ParentID, p.UserID, p.Depth, p.BodyMD, p.BodyHTML, p.CreatedAt, p.GitHubNodeID))
+		p.PageID, p.ParentID, p.UserID, p.Depth, p.BodyMD, p.BodyHTML, p.CreatedAt, p.GitHubNodeID, p.EditedAt))
+}
+
+// InsertCommentIfAbsent 按 github_node_id 幂等插入；已存在时返回现有行与 false。
+func (s *Store) InsertCommentIfAbsent(ctx context.Context, p InsertCommentParams) (*Comment, bool, error) {
+	if p.GitHubNodeID == nil {
+		return nil, false, errors.New("InsertCommentIfAbsent 需要 GitHubNodeID")
+	}
+	c, err := scanComment(s.db.QueryRow(ctx, `
+		INSERT INTO comments (page_id, parent_id, user_id, depth, body_md, body_html, created_at, github_node_id, edited_at)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9)
+		ON CONFLICT (github_node_id) DO NOTHING
+		RETURNING `+commentCols("comments"),
+		p.PageID, p.ParentID, p.UserID, p.Depth, p.BodyMD, p.BodyHTML, p.CreatedAt, p.GitHubNodeID, p.EditedAt))
+	if err == nil {
+		return c, true, nil
+	}
+	if !errors.Is(err, apperr.ErrNotFound) {
+		return nil, false, err
+	}
+	existing, err := s.GetCommentByNodeID(ctx, *p.GitHubNodeID)
+	if err != nil {
+		return nil, false, err
+	}
+	return existing, false, nil
+}
+
+func (s *Store) GetCommentByNodeID(ctx context.Context, nodeID string) (*Comment, error) {
+	return scanComment(s.db.QueryRow(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.github_node_id = $1`, nodeID))
+}
+
+// ListCommentsAfter 按 id 升序分页读全部评论（含已删除），供 rerender 用。
+func (s *Store) ListCommentsAfter(ctx context.Context, afterID int64, limit int) ([]Comment, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.id > $1 ORDER BY c.id LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Comment
+	for rows.Next() {
+		var c Comment
+		if err := rows.Scan(c.scanDests()...); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// UpdateCommentHTML 只改 body_html，不碰 edited_at（重渲染不是编辑）。
+func (s *Store) UpdateCommentHTML(ctx context.Context, id int64, bodyHTML string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE comments SET body_html = $2 WHERE id = $1`, id, bodyHTML)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) GetComment(ctx context.Context, id int64) (*Comment, error) {

@@ -70,6 +70,15 @@ type UpsertUserParams struct {
 	Email     *string // 已验证的主邮箱；nil 表示没取到
 }
 
+type ImportUserParams struct {
+	GitHubID    int64
+	Login       string
+	Name        string
+	AvatarURL   string
+	Email       *string // 导入器解析到的邮箱；nil 表示没解析到
+	EmailSource *string // public_profile / commit；与 Email 同时为 nil 或同时非 nil
+}
+
 // UpsertUserFromOAuth 登录时调用：按 github_id 新建或刷新资料。
 // 取到邮箱则覆盖并标记来源 oauth；没取到则保留库中现有值。
 func (s *Store) UpsertUserFromOAuth(ctx context.Context, p UpsertUserParams) (*User, error) {
@@ -86,6 +95,38 @@ func (s *Store) UpsertUserFromOAuth(ctx context.Context, p UpsertUserParams) (*U
 		RETURNING `+userCols("users"),
 		p.GitHubID, p.Login, p.Name, p.AvatarURL, p.Email)
 	return scanUser(row)
+}
+
+// UpsertUserFromImport 导入器用：刷新资料；邮箱只在现有来源不是 oauth 且新值非空时写入。
+// 第二个返回值表示是否新建了用户。
+func (s *Store) UpsertUserFromImport(ctx context.Context, p ImportUserParams) (*User, bool, error) {
+	if (p.Email == nil) != (p.EmailSource == nil) {
+		return nil, false, errors.New("导入用户的 Email 与 EmailSource 必须同时提供")
+	}
+
+	var u User
+	var inserted bool
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO users (github_id, login, name, avatar_url, email, email_source)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (github_id) DO UPDATE SET
+			login        = EXCLUDED.login,
+			name         = EXCLUDED.name,
+			avatar_url   = EXCLUDED.avatar_url,
+			email        = CASE WHEN users.email_source = 'oauth' THEN users.email
+			                    WHEN EXCLUDED.email IS NOT NULL THEN EXCLUDED.email
+			                    ELSE users.email END,
+			email_source = CASE WHEN users.email_source = 'oauth' THEN users.email_source
+			                    WHEN EXCLUDED.email IS NOT NULL THEN EXCLUDED.email_source
+			                    ELSE users.email_source END,
+			updated_at   = now()
+		RETURNING `+userCols("users")+`, (xmax = 0) AS inserted`,
+		p.GitHubID, p.Login, p.Name, p.AvatarURL, p.Email, p.EmailSource,
+	).Scan(append(u.scanDests(), &inserted)...)
+	if err != nil {
+		return nil, false, err
+	}
+	return &u, inserted, nil
 }
 
 func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {

@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type TargetType string
 
@@ -20,6 +23,17 @@ func (s *Store) AddReaction(ctx context.Context, userID int64, t Target, emoji s
 		INSERT INTO reactions (user_id, target_type, target_id, emoji) VALUES ($1, $2, $3, $4)
 		ON CONFLICT DO NOTHING`, userID, string(t.Type), t.ID, emoji)
 	return err
+}
+
+// InsertReactionIfAbsent 导入器用：带原始时间写入，已存在返回 false。
+func (s *Store) InsertReactionIfAbsent(ctx context.Context, userID int64, t Target, emoji string, createdAt time.Time) (bool, error) {
+	tag, err := s.db.Exec(ctx, `
+		INSERT INTO reactions (user_id, target_type, target_id, emoji, created_at) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING`, userID, string(t.Type), t.ID, emoji, createdAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Store) RemoveReaction(ctx context.Context, userID int64, t Target, emoji string) error {
