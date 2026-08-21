@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -91,8 +92,8 @@ func (s *Store) InsertComment(ctx context.Context, p InsertCommentParams) (*Comm
 
 // InsertCommentIfAbsent 按 github_node_id 幂等插入；已存在时返回现有行与 false。
 func (s *Store) InsertCommentIfAbsent(ctx context.Context, p InsertCommentParams) (*Comment, bool, error) {
-	if p.GitHubNodeID == nil {
-		return nil, false, errors.New("InsertCommentIfAbsent 需要 GitHubNodeID")
+	if p.GitHubNodeID == nil || strings.TrimSpace(*p.GitHubNodeID) == "" {
+		return nil, false, errors.New("InsertCommentIfAbsent 需要非空白 GitHubNodeID")
 	}
 	c, err := scanComment(s.db.QueryRow(ctx, `
 		INSERT INTO comments (page_id, parent_id, user_id, depth, body_md, body_html, created_at, github_node_id, edited_at)

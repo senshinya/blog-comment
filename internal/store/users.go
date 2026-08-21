@@ -97,11 +97,19 @@ func (s *Store) UpsertUserFromOAuth(ctx context.Context, p UpsertUserParams) (*U
 	return scanUser(row)
 }
 
-// UpsertUserFromImport 导入器用：刷新资料；邮箱只在现有来源不是 oauth 且新值非空时写入。
+// UpsertUserFromImport 导入器用：刷新资料；邮箱按 oauth > public_profile > commit 的优先级写入，同级可刷新。
 // 第二个返回值表示是否新建了用户。
 func (s *Store) UpsertUserFromImport(ctx context.Context, p ImportUserParams) (*User, bool, error) {
 	if (p.Email == nil) != (p.EmailSource == nil) {
 		return nil, false, errors.New("导入用户的 Email 与 EmailSource 必须同时提供")
+	}
+	if p.Email != nil {
+		if strings.TrimSpace(*p.Email) == "" {
+			return nil, false, errors.New("导入用户的 Email 不能为空白")
+		}
+		if *p.EmailSource != "public_profile" && *p.EmailSource != "commit" {
+			return nil, false, errors.New("导入用户的 EmailSource 必须是 public_profile 或 commit")
+		}
 	}
 
 	var u User
@@ -114,9 +122,11 @@ func (s *Store) UpsertUserFromImport(ctx context.Context, p ImportUserParams) (*
 			name         = EXCLUDED.name,
 			avatar_url   = EXCLUDED.avatar_url,
 			email        = CASE WHEN users.email_source = 'oauth' THEN users.email
+			                    WHEN users.email_source = 'public_profile' AND EXCLUDED.email_source = 'commit' THEN users.email
 			                    WHEN EXCLUDED.email IS NOT NULL THEN EXCLUDED.email
 			                    ELSE users.email END,
 			email_source = CASE WHEN users.email_source = 'oauth' THEN users.email_source
+			                    WHEN users.email_source = 'public_profile' AND EXCLUDED.email_source = 'commit' THEN users.email_source
 			                    WHEN EXCLUDED.email IS NOT NULL THEN EXCLUDED.email_source
 			                    ELSE users.email_source END,
 			updated_at   = now()

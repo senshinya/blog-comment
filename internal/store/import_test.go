@@ -39,14 +39,43 @@ func TestUpsertUserFromImport_EmailPriority(t *testing.T) {
 	assert.Equal(t, "a@commit.com", *u.Email)
 	assert.Equal(t, "commit", *u.EmailSource)
 
-	// 非 OAuth 来源在新邮箱非 nil 时更新。
+	// 同级的新值可刷新，commit 也可升级为 public_profile。
 	u, created, err = s.UpsertUserFromImport(ctx, store.ImportUserParams{
 		GitHubID: 1, Login: "a3", Name: "A3", AvatarURL: "av3",
+		Email: ptr("a@commit-new.com"), EmailSource: ptr("commit"),
+	})
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, "a@commit-new.com", *u.Email)
+	assert.Equal(t, "commit", *u.EmailSource)
+
+	u, created, err = s.UpsertUserFromImport(ctx, store.ImportUserParams{
+		GitHubID: 1, Login: "a4", Name: "A4", AvatarURL: "av4",
 		Email: ptr("a@public.com"), EmailSource: ptr("public_profile"),
 	})
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, "a@public.com", *u.Email)
+	assert.Equal(t, "public_profile", *u.EmailSource)
+
+	// public_profile 不降级为 commit，但同级的新值仍可刷新。
+	u, created, err = s.UpsertUserFromImport(ctx, store.ImportUserParams{
+		GitHubID: 1, Login: "a5", Name: "A5", AvatarURL: "av5",
+		Email: ptr("a@commit-downgrade.com"), EmailSource: ptr("commit"),
+	})
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, "a5", u.Login)
+	assert.Equal(t, "a@public.com", *u.Email)
+	assert.Equal(t, "public_profile", *u.EmailSource)
+
+	u, created, err = s.UpsertUserFromImport(ctx, store.ImportUserParams{
+		GitHubID: 1, Login: "a6", Name: "A6", AvatarURL: "av6",
+		Email: ptr("a@public-new.com"), EmailSource: ptr("public_profile"),
+	})
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Equal(t, "a@public-new.com", *u.Email)
 	assert.Equal(t, "public_profile", *u.EmailSource)
 
 	// OAuth 邮箱永不被导入覆盖，资料仍刷新。
@@ -94,6 +123,40 @@ func TestUpsertUserFromImport_NullEmailAndSourceStayConsistent(t *testing.T) {
 		SELECT COUNT(*) FROM users
 		WHERE (email IS NULL) <> (email_source IS NULL)`).Scan(&inconsistent))
 	assert.Zero(t, inconsistent)
+}
+
+func TestUpsertUserFromImport_RejectsInvalidEmailMetadataWithoutWriting(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name        string
+		email       *string
+		emailSource *string
+		wantError   string
+	}{
+		{name: "email without source", email: ptr("a@example.com"), wantError: "必须同时提供"},
+		{name: "source without email", emailSource: ptr("commit"), wantError: "必须同时提供"},
+		{name: "empty email", email: ptr(""), emailSource: ptr("commit"), wantError: "Email 不能为空白"},
+		{name: "whitespace email", email: ptr(" \t\n"), emailSource: ptr("commit"), wantError: "Email 不能为空白"},
+		{name: "oauth source", email: ptr("a@example.com"), emailSource: ptr("oauth"), wantError: "EmailSource 必须是 public_profile 或 commit"},
+		{name: "unknown source", email: ptr("a@example.com"), emailSource: ptr("unknown"), wantError: "EmailSource 必须是 public_profile 或 commit"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, created, err := s.UpsertUserFromImport(ctx, store.ImportUserParams{
+				GitHubID: int64(i + 10), Login: "invalid", AvatarURL: "av",
+				Email: tt.email, EmailSource: tt.emailSource,
+			})
+			assert.ErrorContains(t, err, tt.wantError)
+			assert.Nil(t, u)
+			assert.False(t, created)
+		})
+	}
+
+	var count int
+	require.NoError(t, s.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&count))
+	assert.Zero(t, count)
 }
 
 func TestUpsertUserFromImport_ConcurrentCreatedFlag(t *testing.T) {
@@ -189,6 +252,26 @@ func TestInsertCommentIfAbsent_RequiresNodeID(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, c)
 	assert.False(t, inserted)
+
+	var count int
+	require.NoError(t, s.QueryRow(ctx, `SELECT COUNT(*) FROM comments`).Scan(&count))
+	assert.Zero(t, count)
+}
+
+func TestInsertCommentIfAbsent_RejectsBlankNodeID(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	u := mkUser(t, s, 1)
+	pg := mkPage(t, s, "/p")
+
+	for _, nodeID := range []string{"", " \t\n"} {
+		c, inserted, err := s.InsertCommentIfAbsent(ctx, store.InsertCommentParams{
+			PageID: pg.ID, UserID: u.ID, BodyMD: "x", BodyHTML: "x", GitHubNodeID: ptr(nodeID),
+		})
+		assert.Error(t, err)
+		assert.Nil(t, c)
+		assert.False(t, inserted)
+	}
 
 	var count int
 	require.NoError(t, s.QueryRow(ctx, `SELECT COUNT(*) FROM comments`).Scan(&count))
