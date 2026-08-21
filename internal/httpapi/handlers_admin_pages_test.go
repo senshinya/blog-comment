@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/auth"
+	"github.com/senshinya/blog-comment/internal/httpapi/adminui"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
@@ -108,6 +110,22 @@ func TestAdminAssets_AreFingerprintCached(t *testing.T) {
 
 	w := e.do(http.MethodGet, "/admin/assets/admin.css", nil)
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestAdminAssets_NeverReadOrRenewSessions(t *testing.T) {
+	e := newTestEnv(t)
+	_, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+	path := adminui.AssetPath("admin.css")
+
+	for _, cookie := range []*http.Cookie{
+		ownerCookie,
+		{Name: auth.CookieName, Value: "invalid-session-token"},
+	} {
+		w := e.do(http.MethodGet, path, nil, cookie)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "public, max-age=31536000, immutable", w.Header().Get("Cache-Control"))
+		assert.Empty(t, w.Header().Values("Set-Cookie"), "公开 immutable 资源不得续期或清理会话")
+	}
 }
 
 func TestRequestLogger_DoesNotRecordOAuthQuery(t *testing.T) {

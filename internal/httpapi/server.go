@@ -56,6 +56,8 @@ func NewRouter(d Deps) *gin.Engine {
 		CORS(d.Cfg.SiteOrigin),
 		MaxBody(maxBodyBytes),
 	)
+	// 指纹资源可公开长期缓存，必须在 session middleware 前注册，避免缓存 Set-Cookie。
+	registerAdminAssets(r)
 
 	// 退订链接来自邮件客户端：无 Origin、无会话依赖；GET 供人点，POST 供一键退订。
 	r.GET("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))

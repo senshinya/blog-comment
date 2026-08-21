@@ -27,8 +27,11 @@ type adminPageData struct {
 func registerAdminPages(r *gin.Engine, d Deps) {
 	r.GET("/admin/login", d.GitHub.AdminLogin)
 	r.GET("/admin/access-denied", adminAccessDenied(d))
-	r.GET("/admin/assets/:name", adminAsset)
 	r.GET("/admin", adminPage(d))
+}
+
+func registerAdminAssets(r *gin.Engine) {
+	r.GET("/admin/assets/:name", adminAsset)
 }
 
 func adminPage(d Deps) gin.HandlerFunc {
