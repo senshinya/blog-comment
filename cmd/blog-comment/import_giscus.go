@@ -112,9 +112,10 @@ func runImportGiscus(ctx context.Context, args []string, stdout io.Writer) error
 
 	var databaseURL string
 	if !*dryRun {
-		databaseURL = os.Getenv("DATABASE_URL")
-		if strings.TrimSpace(databaseURL) == "" {
-			return errors.New("DATABASE_URL 未设置（--dry-run 可不连库）")
+		var err error
+		databaseURL, err = databaseURLFromEnv()
+		if err != nil {
+			return fmt.Errorf("%w（--dry-run 可不连库）", err)
 		}
 	}
 
@@ -129,11 +130,8 @@ func runImportGiscus(ctx context.Context, args []string, stdout io.Writer) error
 
 	var st *store.Store
 	if !*dryRun {
-		if st, err = store.New(ctx, databaseURL); err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("连接数据库: %w", ctxErr)
-			}
-			return errors.New("连接数据库失败（检查 DATABASE_URL 与数据库状态）")
+		if st, err = openCommandDatabase(ctx, databaseURL); err != nil {
+			return err
 		}
 		defer st.Close()
 	}

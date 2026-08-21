@@ -43,7 +43,7 @@ docker compose --profile app up -d --build
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `DATABASE_URL` | 服务、migration、正式导入时必填 | PostgreSQL 连接串；`import-giscus --dry-run` 不读取 |
+| `DATABASE_URL` | 服务、migration、正式导入、rerender 时必填 | PostgreSQL 连接串；`import-giscus --dry-run` 不读取 |
 | `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 是 | GitHub OAuth App |
 | `GITHUB_BASE_URL` | 否，默认 `https://github.com` | 测试时可指向伪造服务 |
@@ -121,6 +121,17 @@ blog-comment import-giscus \
 可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时，新建页面的标题为空，且空标题不会覆盖数据库中已有标题。命令会逐条打印 Discussion 编号、标题与映射结果，私有标题敏感时不要共享完整输出。
 
 正式导入可安全重跑：同一 GitHub node 的评论和相同 reaction 不会重复；页面标题、用户资料以及相同优先级的导入邮箱可能随最新数据刷新，OAuth 写入的邮箱不会被导入覆盖。导入过程不会产生邮件通知。以后渲染规则变化时，可用 `blog-comment rerender` 重新生成全部评论的 `body_html`。
+
+## 重新渲染评论
+
+Markdown 渲染或消毒规则变化后，使用 `rerender` 按当前规则重新生成全部评论（包括已软删除评论）的 `body_html`。命令只需要 `DATABASE_URL`；`--batch` 控制每批读取条数，默认 500。
+
+```bash
+export DATABASE_URL="postgres://$USER@localhost:5432/blog_comment?sslmode=disable"
+blog-comment rerender --batch 500
+```
+
+命令只写入 HTML 确实变化的评论，不改 `body_md` 或 `edited_at`，并在每批后打印进度。每条更新独立提交，因此中断时已完成的更新会保留；再次运行会跳过已经符合当前规则的评论，可安全重跑。
 
 ## 测试
 

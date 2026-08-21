@@ -2,21 +2,17 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-
-	"github.com/senshinya/blog-comment/internal/store"
 )
 
 // runMigrate 只需要 DATABASE_URL，不要求完整配置。
 func runMigrate(ctx context.Context, _ []string, stdout io.Writer) error {
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		return errors.New("DATABASE_URL 未设置")
+	databaseURL, err := databaseURLFromEnv()
+	if err != nil {
+		return err
 	}
-	st, err := store.New(ctx, url)
+	st, err := openCommandDatabase(ctx, databaseURL)
 	if err != nil {
 		return err
 	}
