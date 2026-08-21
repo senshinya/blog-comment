@@ -76,3 +76,18 @@ func TestAdminAudit_RejectsOversizedMetadataRequestIDAndInvalidEnums(t *testing.
 	invalidOutcome.Outcome = "unknown"
 	assert.Error(t, s.InsertAdminAudit(ctx, invalidOutcome))
 }
+
+func TestAdminAudit_InsertNilMetadataRoundTripsAsEmptyObject(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	require.NoError(t, s.InsertAdminAudit(ctx, store.AdminAudit{
+		ActorUserID: owner.ID, Action: "job.create", ResourceType: "job", Outcome: "succeeded", RequestID: "request",
+	}))
+
+	audits, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	assert.Equal(t, map[string]any{}, audits[0].Metadata)
+}

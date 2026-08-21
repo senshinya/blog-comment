@@ -39,6 +39,33 @@ func TestAdminJob_CreateRoundTripsQueuedJSONAndTimestamps(t *testing.T) {
 	assert.Equal(t, job, got)
 }
 
+func TestAdminJob_CreateNilParamsRoundTripAsEmptyObject(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{}, job.Params)
+
+	got, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{}, got.Params)
+}
+
+func TestAdminJob_CreateActiveConflictIsStableError(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	_, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	_, err = s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "import_giscus", RequestedBy: owner.ID})
+	require.ErrorIs(t, err, apperr.ErrConflict)
+	assert.Equal(t, apperr.ErrConflict, err)
+	assert.NotContains(t, err.Error(), "admin_jobs_one_active_idx")
+}
+
 func TestAdminJob_CreateConcurrentActiveJobsHasOneConflict(t *testing.T) {
 	s := storetest.Open(t)
 	owner := mkUser(t, s, 1)
@@ -145,6 +172,77 @@ func TestAdminJob_CancelOrRequestDistinguishesQueuedRunningTerminalAndMissing(t 
 	assert.ErrorIs(t, err, apperr.ErrConflict)
 	_, err = s.CancelOrRequestAdminJob(ctx, 9999)
 	assert.ErrorIs(t, err, apperr.ErrNotFound)
+}
+
+func TestAdminJob_CancelConcurrentClaimReturnsActualRunningState(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	claimReady := make(chan struct{})
+	releaseClaim := make(chan struct{})
+	claimDone := make(chan error, 1)
+	go func() {
+		claimDone <- s.Tx(ctx, func(tx *store.Store) error {
+			claimed, err := tx.ClaimAdminJob(ctx)
+			if err != nil {
+				return err
+			}
+			if claimed == nil {
+				return errors.New("未领取到任务")
+			}
+			close(claimReady)
+			<-releaseClaim
+			return nil
+		})
+	}()
+	<-claimReady
+
+	type cancelResult struct {
+		status string
+		err    error
+	}
+	cancelDone := make(chan cancelResult, 1)
+	go func() {
+		status, err := s.CancelOrRequestAdminJob(ctx, job.ID)
+		cancelDone <- cancelResult{status: status, err: err}
+	}()
+	waitForAdminJobRowLock(t, s)
+	close(releaseClaim)
+	require.NoError(t, <-claimDone)
+
+	result := <-cancelDone
+	require.NoError(t, result.err)
+	assert.Equal(t, "running", result.status)
+	got, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.Status)
+	assert.NotNil(t, got.CancelRequestedAt)
+	assert.Nil(t, got.FinishedAt)
+}
+
+func waitForAdminJobRowLock(t *testing.T, s *store.Store) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var blocked bool
+		err := s.QueryRow(context.Background(), `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE datname = current_database()
+					AND wait_event_type = 'Lock'
+					AND query LIKE '%UPDATE admin_jobs%'
+			)`).Scan(&blocked)
+		require.NoError(t, err)
+		if blocked {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("取消请求未等待任务行锁")
+		}
+	}
 }
 
 func TestAdminJob_FinishRequiresRunningAndTerminalStatus(t *testing.T) {

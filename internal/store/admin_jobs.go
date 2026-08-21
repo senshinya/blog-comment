@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -77,7 +76,7 @@ func (s *Store) CreateAdminJob(ctx context.Context, p CreateAdminJobParams) (*Ad
 func mapAdminJobActiveConflict(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "admin_jobs_one_active_idx" {
-		return fmt.Errorf("%w: %v", apperr.ErrConflict, err)
+		return apperr.ErrConflict
 	}
 	return err
 }
@@ -135,31 +134,29 @@ func (s *Store) UpdateAdminJobProgress(ctx context.Context, id int64, progress m
 // CancelOrRequestAdminJob 取消 queued 任务，或为 running 任务登记取消请求。
 // 返回值为变更前的状态。
 func (s *Store) CancelOrRequestAdminJob(ctx context.Context, id int64) (string, error) {
-	var status string
-	var changed bool
+	var newStatus string
 	err := s.db.QueryRow(ctx, `
-		WITH current AS (
-			SELECT status FROM admin_jobs WHERE id = $1
-		), changed AS (
-			UPDATE admin_jobs
-			SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
-				cancel_requested_at = CASE WHEN status = 'running' THEN now() ELSE cancel_requested_at END,
-				finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END,
-				updated_at = now()
-			WHERE id = $1 AND status IN ('queued', 'running')
-			RETURNING id
-		)
-		SELECT current.status, EXISTS (SELECT 1 FROM changed) FROM current`, id).Scan(&status, &changed)
+		UPDATE admin_jobs
+		SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+			cancel_requested_at = CASE WHEN status = 'running' THEN now() ELSE cancel_requested_at END,
+			finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END,
+			updated_at = now()
+		WHERE id = $1 AND status IN ('queued', 'running')
+		RETURNING status`, id).Scan(&newStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", apperr.ErrNotFound
+		return "", s.adminJobStateError(ctx, id)
 	}
 	if err != nil {
 		return "", err
 	}
-	if !changed {
+	switch newStatus {
+	case "cancelled":
+		return "queued", nil
+	case "running":
+		return "running", nil
+	default:
 		return "", apperr.ErrConflict
 	}
-	return status, nil
 }
 
 // FinishAdminJob 将 running 任务转为终态。

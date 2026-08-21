@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -58,4 +59,19 @@ func TestErrors_Conflict(t *testing.T) {
 
 	assert.Equal(t, 409, w.Code)
 	assert.Equal(t, "conflict", decodeJSON[errorBody](t, w).Error.Code)
+}
+
+func TestErrors_ConflictHidesWrappedDatabaseDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/x", nil)
+	err := fmt.Errorf("ERROR: duplicate key violates admin_jobs_one_active_idx: %w", apperr.ErrConflict)
+	writeError(c, err)
+
+	assert.Equal(t, 409, w.Code)
+	body := decodeJSON[errorBody](t, w)
+	assert.Equal(t, "conflict", body.Error.Code)
+	assert.Equal(t, apperr.ErrConflict.Error(), body.Error.Message)
+	assert.NotContains(t, body.Error.Message, "admin_jobs_one_active_idx")
 }
