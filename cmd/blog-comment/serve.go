@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/senshinya/blog-comment/internal/admin"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
@@ -37,7 +38,12 @@ func githubConfig(cfg *config.Config, log *slog.Logger) auth.GitHubConfig {
 	}
 }
 
+func buildAdminService(st *store.Store, buildVersion string, startedAt time.Time) *admin.Service {
+	return &admin.Service{Store: st, Version: buildVersion, StartedAt: startedAt}
+}
+
 func runServe(ctx context.Context, _ []string, _ io.Writer) error {
+	startedAt := time.Now()
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return err
@@ -60,8 +66,9 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
 	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)
+	adminSvc := buildAdminService(st, version, startedAt)
 	router := httpapi.NewRouter(httpapi.Deps{
-		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc, Log: log, Version: version,
+		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc, Admin: adminSvc, Log: log, Version: version,
 	})
 
 	srv := &http.Server{

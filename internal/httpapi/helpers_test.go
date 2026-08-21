@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/admin"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
@@ -31,6 +32,7 @@ type testEnv struct {
 	sessions *auth.Sessions
 	github   *auth.GitHub
 	comments *comment.Service
+	admin    *admin.Service
 	log      *slog.Logger
 }
 
@@ -57,6 +59,13 @@ func withLogger(log *slog.Logger) envOption {
 	return func(d *Deps) { d.Log = log }
 }
 
+func withAdminClock(startedAt time.Time, now func() time.Time) envOption {
+	return func(d *Deps) {
+		d.Admin.StartedAt = startedAt
+		d.Admin.Now = now
+	}
+}
+
 func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	t.Helper()
 	st := storetest.Open(t)
@@ -69,15 +78,16 @@ func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	}, st, sessions)
 	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	adminSvc := &admin.Service{Store: st, Version: "test", StartedAt: time.Now()}
 	d := Deps{
 		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc,
-		Log: log, Version: "test",
+		Admin: adminSvc, Log: log, Version: "test",
 	}
 	for _, o := range opts {
 		o(&d)
 	}
 	r := NewRouter(d)
-	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions, github: gh, comments: svc, log: log}
+	return &testEnv{t: t, router: r, store: st, cfg: cfg, sessions: sessions, github: gh, comments: svc, admin: d.Admin, log: log}
 }
 
 // do 发请求：默认使用 SITE_ORIGIN；body 非 nil 时 JSON 编码并设 Content-Type。
@@ -102,7 +112,9 @@ func (e *testEnv) doFrom(method, path string, body any, origin string, cookies .
 		req.Header.Set("Origin", origin)
 	}
 	for _, ck := range cookies {
-		req.AddCookie(ck)
+		if ck != nil {
+			req.AddCookie(ck)
+		}
 	}
 	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/senshinya/blog-comment/internal/admin"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
@@ -22,6 +23,7 @@ type Deps struct {
 	Sessions *auth.Sessions
 	GitHub   *auth.GitHub
 	Comments *comment.Service
+	Admin    *admin.Service
 	Log      *slog.Logger
 	Version  string
 	// ReactLimiter 为空时用默认的 60 次/分钟；测试可注入固定时钟的限速器。
@@ -108,11 +110,14 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.DELETE("/reactions", RequireLogin(), RequireNotBanned(), h.react(false))
 }
 
-func registerAdminAPI(admin *gin.RouterGroup, d Deps) {
+func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	h := &handlers{store: d.Store, comments: d.Comments}
-	admin.POST("/users/:id/ban", h.banUser)
-	admin.DELETE("/users/:id/ban", h.unbanUser)
-	admin.GET("/bans", h.listBans)
+	admin := &adminHandlers{service: d.Admin}
+	api.GET("/overview", admin.overview)
+	api.POST("/audit/query", admin.auditQuery)
+	api.POST("/users/:id/ban", h.banUser)
+	api.DELETE("/users/:id/ban", h.unbanUser)
+	api.GET("/bans", h.listBans)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,16 @@ func TestGitHubConfigUsesPublicOwnerContract(t *testing.T) {
 	assert.Equal(t, cfg.PublicURL, got.PublicURL)
 	assert.Equal(t, cfg.OwnerGitHubID, got.OwnerGitHubID)
 	assert.Same(t, log, got.Logger)
+}
+
+func TestBuildAdminServiceUsesProcessLifecycle(t *testing.T) {
+	st := storetest.Open(t)
+	startedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	svc := buildAdminService(st, "build-version", startedAt)
+	require.NotNil(t, svc)
+	assert.Same(t, st, svc.Store)
+	assert.Equal(t, "build-version", svc.Version)
+	assert.Equal(t, startedAt, svc.StartedAt)
 }
 
 func TestRunServe_DatabaseErrorDoesNotLeakConfiguration(t *testing.T) {
