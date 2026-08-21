@@ -35,10 +35,17 @@ type RerenderResult struct {
 	Updated   int
 }
 
-var renderMarkdown = markdown.Render
-
 // Rerender 在单个事务中分批重算全部评论的 body_html（含已删除），不改 edited_at。
 func Rerender(ctx context.Context, st *store.Store, options RerenderOptions) (RerenderResult, error) {
+	return rerenderWithRenderer(ctx, st, options, markdown.Render)
+}
+
+func rerenderWithRenderer(
+	ctx context.Context,
+	st *store.Store,
+	options RerenderOptions,
+	render func(string) (string, error),
+) (RerenderResult, error) {
 	if options.Batch <= 0 || options.Batch > MaxRerenderBatch {
 		return RerenderResult{}, fmt.Errorf("rerender batch 必须在 1 到 %d 之间", MaxRerenderBatch)
 	}
@@ -67,7 +74,7 @@ func Rerender(ctx context.Context, st *store.Store, options RerenderOptions) (Re
 				return nil
 			}
 			for _, comment := range comments {
-				changed, err := rerenderComment(ctx, tx, comment)
+				changed, err := rerenderComment(ctx, tx, comment, render)
 				if err != nil {
 					return err
 				}
@@ -91,11 +98,16 @@ func Rerender(ctx context.Context, st *store.Store, options RerenderOptions) (Re
 	return result, nil
 }
 
-func rerenderComment(ctx context.Context, st *store.Store, comment store.Comment) (bool, error) {
+func rerenderComment(
+	ctx context.Context,
+	st *store.Store,
+	comment store.Comment,
+	render func(string) (string, error),
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("重渲染评论 %d: %w", comment.ID, err)
 	}
-	html, err := renderMarkdown(comment.BodyMD)
+	html, err := render(comment.BodyMD)
 	if err != nil {
 		return false, fmt.Errorf("渲染评论 %d: %w", comment.ID, err)
 	}

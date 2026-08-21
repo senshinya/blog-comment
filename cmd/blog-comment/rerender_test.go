@@ -159,6 +159,10 @@ func TestRerender_PropagatesProgressAndFinalWriterErrors(t *testing.T) {
 		stored, getErr := st.GetComment(ctx, comment.ID)
 		require.NoError(t, getErr)
 		assert.Equal(t, "<p><strong>b</strong></p>\n", stored.BodyHTML, "最终汇总失败发生在提交后")
+
+		var retryOut bytes.Buffer
+		require.NoError(t, run(ctx, []string{"rerender"}, &retryOut))
+		assert.Equal(t, "已处理 1 条…\nrerender 完成：共 1 条，更新 0 条\n", retryOut.String())
 	})
 }
 

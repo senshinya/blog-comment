@@ -168,16 +168,14 @@ func TestRerender_RenderFailureIdentifiesCommentWithoutBodyAndRollsBack(t *testi
 	first := insertRerenderComment(t, st, "**first**", "stale-first", nil)
 	const privateBody = "private render-failure body"
 	failed := insertRerenderComment(t, st, privateBody, "stale-failed", nil)
-	originalRender := renderMarkdown
-	renderMarkdown = func(src string) (string, error) {
+	renderer := func(src string) (string, error) {
 		if src == privateBody {
 			return "", errors.New("sentinel render failure")
 		}
 		return markdown.Render(src)
 	}
-	t.Cleanup(func() { renderMarkdown = originalRender })
 
-	result, err := Rerender(context.Background(), st, RerenderOptions{Batch: 2})
+	result, err := rerenderWithRenderer(context.Background(), st, RerenderOptions{Batch: 2}, renderer)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "渲染评论 "+strconv.FormatInt(failed.ID, 10))
@@ -185,6 +183,35 @@ func TestRerender_RenderFailureIdentifiesCommentWithoutBodyAndRollsBack(t *testi
 	assert.NotContains(t, err.Error(), privateBody)
 	assert.Equal(t, RerenderResult{}, result)
 	for id, want := range map[int64]string{first.ID: "stale-first", failed.ID: "stale-failed"} {
+		stored, getErr := st.GetComment(context.Background(), id)
+		require.NoError(t, getErr)
+		assert.Equal(t, want, stored.BodyHTML)
+	}
+}
+
+func TestRerender_CancellationAfterRenderIdentifiesCommentWithoutBodyAndRollsBack(t *testing.T) {
+	st := storetest.Open(t)
+	first := insertRerenderComment(t, st, "**first**", "stale-first", nil)
+	const privateBody = "private post-render cancellation body"
+	canceled := insertRerenderComment(t, st, privateBody, "stale-canceled", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	renderer := func(src string) (string, error) {
+		html, err := markdown.Render(src)
+		if src == privateBody {
+			cancel()
+		}
+		return html, err
+	}
+
+	result, err := rerenderWithRenderer(ctx, st, RerenderOptions{Batch: 2}, renderer)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "重渲染评论 "+strconv.FormatInt(canceled.ID, 10))
+	assert.NotContains(t, err.Error(), privateBody)
+	assert.Equal(t, RerenderResult{}, result)
+	for id, want := range map[int64]string{first.ID: "stale-first", canceled.ID: "stale-canceled"} {
 		stored, getErr := st.GetComment(context.Background(), id)
 		require.NoError(t, getErr)
 		assert.Equal(t, want, stored.BodyHTML)
@@ -220,7 +247,10 @@ func TestRerender_ReporterRunsInsideTransactionAndFailureRollsBack(t *testing.T)
 	require.NoError(t, err)
 	t.Cleanup(runner.Close)
 	sentinel := errors.New("sentinel reporter failure")
+	contextMarker := new(int)
+	callerCtx := context.WithValue(context.Background(), rerenderContextKey{}, contextMarker)
 	reporter := reporterFunc(func(ctx context.Context, progress RerenderProgress) error {
+		assert.Same(t, contextMarker, ctx.Value(rerenderContextKey{}), "reporter 必须收到调用方 context")
 		assert.Equal(t, RerenderProgress{Processed: 1, Updated: 1}, progress)
 		assert.True(t, hasTableLock(t, observer, applicationName, "ShareRowExclusiveLock", true))
 		stored, getErr := observer.GetComment(ctx, comment.ID)
@@ -229,7 +259,7 @@ func TestRerender_ReporterRunsInsideTransactionAndFailureRollsBack(t *testing.T)
 		return sentinel
 	})
 
-	result, err := Rerender(context.Background(), runner, RerenderOptions{Batch: 1, Reporter: reporter})
+	result, err := Rerender(callerCtx, runner, RerenderOptions{Batch: 1, Reporter: reporter})
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, sentinel)
@@ -246,11 +276,12 @@ func TestRerender_CommitFailureIsPropagatedAndRollsBack(t *testing.T) {
 	comment := insertRerenderComment(t, st, "**private commit body**", "stale", nil)
 	installRerenderCommitFailure(t)
 
-	_, err := Rerender(context.Background(), st, RerenderOptions{Batch: 1})
+	result, err := Rerender(context.Background(), st, RerenderOptions{Batch: 1})
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "sentinel commit failure")
 	assert.NotContains(t, err.Error(), comment.BodyMD)
+	assert.Equal(t, RerenderResult{}, result)
 	stored, getErr := st.GetComment(context.Background(), comment.ID)
 	require.NoError(t, getErr)
 	assert.Equal(t, "stale", stored.BodyHTML)
@@ -418,6 +449,8 @@ func (r *recordingRerenderReporter) ReportRerender(_ context.Context, progress R
 }
 
 type reporterFunc func(context.Context, RerenderProgress) error
+
+type rerenderContextKey struct{}
 
 func (f reporterFunc) ReportRerender(ctx context.Context, progress RerenderProgress) error {
 	return f(ctx, progress)
