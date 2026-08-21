@@ -124,6 +124,12 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	api.POST("/outbox/query", admin.outboxQuery)
 	api.POST("/outbox/:id/cancel", admin.cancelOutbox)
 	api.POST("/outbox/:id/retry", admin.retryOutbox)
+	api.POST("/jobs/import", admin.enqueueImportJob)
+	api.POST("/jobs/rerender", admin.enqueueRerenderJob)
+	api.POST("/jobs/query", admin.queryJobs)
+	api.GET("/jobs/:id", admin.getJob)
+	api.POST("/jobs/:id/cancel", admin.cancelJob)
+	api.POST("/jobs/:id/retry", admin.retryJob)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

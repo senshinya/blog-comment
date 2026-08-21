@@ -30,10 +30,12 @@ func (a Actor) requireOwner() error {
 
 // Service 是控制面板的业务边界。
 type Service struct {
-	Store     *store.Store
-	Version   string
-	StartedAt time.Time
-	Now       func() time.Time
+	Store                *store.Store
+	Version              string
+	StartedAt            time.Time
+	Now                  func() time.Time
+	GitHubTokenAvailable bool
+	Wake                 func()
 }
 
 type CommentCounts struct {
