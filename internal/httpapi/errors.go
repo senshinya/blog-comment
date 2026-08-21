@@ -48,6 +48,8 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusForbidden, "forbidden", err.Error()
 	case errors.Is(err, apperr.ErrNotFound):
 		status, code, msg = http.StatusNotFound, "not_found", err.Error()
+	case errors.Is(err, apperr.ErrConflict):
+		status, code, msg = http.StatusConflict, "conflict", err.Error()
 	}
 
 	body := errorBody{Error: errorDetail{Code: code, Message: msg, RetryAfter: retry}}

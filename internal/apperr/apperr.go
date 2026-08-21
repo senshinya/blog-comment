@@ -13,6 +13,7 @@ var (
 	ErrForbidden    = errors.New("没有权限")
 	ErrBanned       = errors.New("账号已被封禁")
 	ErrNotFound     = errors.New("不存在")
+	ErrConflict     = errors.New("状态冲突")
 )
 
 // RateLimited 表示触发限速，RetryAfter 为建议等待时长。

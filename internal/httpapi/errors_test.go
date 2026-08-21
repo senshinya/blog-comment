@@ -25,6 +25,7 @@ func TestWriteError_Mapping(t *testing.T) {
 		{apperr.ErrBanned, 403, "banned"},
 		{apperr.ErrForbidden, 403, "forbidden"},
 		{apperr.ErrNotFound, 404, "not_found"},
+		{apperr.ErrConflict, 409, "conflict"},
 		{errors.New("boom"), 500, "internal"},
 	}
 	for _, tc := range cases {
@@ -46,4 +47,15 @@ func TestWriteError_Mapping(t *testing.T) {
 			assert.NotContains(t, body.Error.Message, "boom", "内部错误细节不外泄")
 		}
 	}
+}
+
+func TestErrors_Conflict(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/x", nil)
+	writeError(c, apperr.ErrConflict)
+
+	assert.Equal(t, 409, w.Code)
+	assert.Equal(t, "conflict", decodeJSON[errorBody](t, w).Error.Code)
 }

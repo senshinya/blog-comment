@@ -1,0 +1,289 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/store"
+	"github.com/senshinya/blog-comment/internal/store/storetest"
+)
+
+func TestAdminJob_CreateRoundTripsQueuedJSONAndTimestamps(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{
+		Kind:        "import_giscus",
+		Params:      map[string]any{"dry_run": true, "repo": "acme/blog"},
+		RequestedBy: owner.ID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "queued", job.Status)
+	assert.Equal(t, "import_giscus", job.Kind)
+	assert.Equal(t, map[string]any{"dry_run": true, "repo": "acme/blog"}, job.Params)
+	assert.Equal(t, map[string]any{}, job.Progress)
+	assert.Equal(t, map[string]any{}, job.Result)
+	assert.False(t, job.CreatedAt.IsZero())
+	assert.False(t, job.UpdatedAt.IsZero())
+
+	got, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job, got)
+}
+
+func TestAdminJob_CreateConcurrentActiveJobsHasOneConflict(t *testing.T) {
+	s := storetest.Open(t)
+	owner := mkUser(t, s, 1)
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := s.CreateAdminJob(context.Background(), store.CreateAdminJobParams{
+				Kind: "rerender", RequestedBy: owner.ID,
+			})
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	successes, conflicts := 0, 0
+	for err := range errs {
+		if err == nil {
+			successes++
+		}
+		if errors.Is(err, apperr.ErrConflict) {
+			conflicts++
+		}
+	}
+	assert.Equal(t, 1, successes)
+	assert.Equal(t, 1, conflicts)
+}
+
+func TestAdminJob_ClaimOldestQueuedAndReturnsNilWhenEmpty(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	first, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	claimed, err := s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.Equal(t, first.ID, claimed.ID)
+	assert.Equal(t, "running", claimed.Status)
+	assert.NotNil(t, claimed.StartedAt)
+
+	require.NoError(t, s.FinishAdminJob(ctx, claimed.ID, store.FinishAdminJobParams{Status: "succeeded"}))
+	none, err := s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}
+
+func TestAdminJob_UpdateProgressOnlyWhileRunning(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, s.UpdateAdminJobProgress(ctx, job.ID, map[string]any{"done": 1}), apperr.ErrConflict)
+	claimed, err := s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAdminJobProgress(ctx, claimed.ID, map[string]any{"done": 2, "pages": []any{"a", "b"}}))
+
+	got, err := s.GetAdminJob(ctx, claimed.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"done": float64(2), "pages": []any{"a", "b"}}, got.Progress)
+}
+
+func TestAdminJob_CancelOrRequestDistinguishesQueuedRunningTerminalAndMissing(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	queued, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	status, err := s.CancelOrRequestAdminJob(ctx, queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "queued", status)
+	got, err := s.GetAdminJob(ctx, queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", got.Status)
+	assert.NotNil(t, got.FinishedAt)
+
+	running, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	claimed, err := s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, running.ID, claimed.ID)
+	status, err = s.CancelOrRequestAdminJob(ctx, running.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "running", status)
+	got, err = s.GetAdminJob(ctx, running.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.Status)
+	assert.NotNil(t, got.CancelRequestedAt)
+
+	require.NoError(t, s.FinishAdminJob(ctx, running.ID, store.FinishAdminJobParams{Status: "cancelled"}))
+	_, err = s.CancelOrRequestAdminJob(ctx, running.ID)
+	assert.ErrorIs(t, err, apperr.ErrConflict)
+	_, err = s.CancelOrRequestAdminJob(ctx, 9999)
+	assert.ErrorIs(t, err, apperr.ErrNotFound)
+}
+
+func TestAdminJob_FinishRequiresRunningAndTerminalStatus(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	assert.Error(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "running"}))
+	assert.ErrorIs(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "succeeded"}), apperr.ErrConflict)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	code, summary := "upstream", "remote service failed"
+	require.NoError(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{
+		Status: "failed", Result: map[string]any{"processed": 4}, ErrorCode: &code, ErrorSummary: &summary,
+	}))
+	got, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", got.Status)
+	assert.Equal(t, map[string]any{"processed": float64(4)}, got.Result)
+	assert.Equal(t, &code, got.ErrorCode)
+	assert.Equal(t, &summary, got.ErrorSummary)
+	assert.NotNil(t, got.FinishedAt)
+	assert.ErrorIs(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "succeeded"}), apperr.ErrConflict)
+	assert.ErrorIs(t, s.FinishAdminJob(ctx, 9999, store.FinishAdminJobParams{Status: "succeeded"}), apperr.ErrNotFound)
+}
+
+func TestAdminJob_FinishAcceptsEveryTerminalStatus(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	for _, status := range []string{"succeeded", "failed", "cancelled", "interrupted"} {
+		t.Run(status, func(t *testing.T) {
+			job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+			require.NoError(t, err)
+			_, err = s.ClaimAdminJob(ctx)
+			require.NoError(t, err)
+			require.NoError(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: status}))
+
+			got, err := s.GetAdminJob(ctx, job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, status, got.Status)
+			assert.Equal(t, map[string]any{}, got.Result)
+		})
+	}
+}
+
+func TestAdminJob_InterruptRunning(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+
+	count, err := s.InterruptRunningAdminJobs(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count)
+	got, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "interrupted", got.Status)
+	assert.NotNil(t, got.FinishedAt)
+}
+
+func TestAdminJob_HasRecentImportDryRunMatchesAllCriteria(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	params := map[string]any{"dry_run": true, "repo": "acme/blog"}
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "import_giscus", Params: params, RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "succeeded"}))
+
+	ok, err := s.HasRecentImportDryRun(ctx, owner.ID, params, time.Now().Add(-time.Minute))
+	require.NoError(t, err)
+	assert.True(t, ok)
+	for _, mismatch := range []map[string]any{
+		{"dry_run": false, "repo": "acme/blog"},
+		{"dry_run": true, "repo": "other/blog"},
+	} {
+		ok, err = s.HasRecentImportDryRun(ctx, owner.ID, mismatch, time.Now().Add(-time.Minute))
+		require.NoError(t, err)
+		assert.False(t, ok)
+	}
+	ok, err = s.HasRecentImportDryRun(ctx, owner.ID+1, params, time.Now().Add(-time.Minute))
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = s.HasRecentImportDryRun(ctx, owner.ID, params, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestAdminJob_ListFiltersOrdersAndPaginates(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	first, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.CancelOrRequestAdminJob(ctx, first.ID)
+	require.NoError(t, err)
+	second, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "import_giscus", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.CancelOrRequestAdminJob(ctx, second.ID)
+	require.NoError(t, err)
+	third, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.CancelOrRequestAdminJob(ctx, third.ID)
+	require.NoError(t, err)
+
+	jobs, err := s.ListAdminJobs(ctx, 0, 10, "rerender", "cancelled")
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, []int64{third.ID, first.ID}, []int64{jobs[0].ID, jobs[1].ID})
+
+	jobs, err = s.ListAdminJobs(ctx, third.ID, 1, "", "")
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, second.ID, jobs[0].ID)
+}
+
+func TestAdminJob_OversizedJSONIsRejectedByConstraints(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	tooBigParams := map[string]any{"x": string(make([]byte, 16_385))}
+	_, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", Params: tooBigParams, RequestedBy: owner.ID})
+	require.Error(t, err)
+
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	tooBigJSON := map[string]any{"x": string(make([]byte, 65_537))}
+	assert.Error(t, s.UpdateAdminJobProgress(ctx, job.ID, tooBigJSON))
+	assert.Error(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "succeeded", Result: tooBigJSON}))
+}
