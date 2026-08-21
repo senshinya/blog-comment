@@ -1,6 +1,6 @@
 # blog-comment
 
-自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁与邮件通知均已实现；giscus 一次性导入评论是后续计划，见下文「未实现的功能」。
+自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁、邮件通知与 giscus 一次性导入均已实现。
 
 设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`
 
@@ -39,16 +39,16 @@ docker compose --profile app up -d --build
 
 ## 环境变量
 
-与 `internal/config/config.go` 中的校验逻辑一一对应；未列出的变量该文件不会读取。
+服务配置与 `internal/config/config.go` 中的校验逻辑一一对应；导入命令专用变量在表中另行注明。
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `DATABASE_URL` | 是 | PostgreSQL 连接串 |
+| `DATABASE_URL` | 服务、migration、正式导入时必填 | PostgreSQL 连接串；`import-giscus --dry-run` 不读取 |
 | `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 是 | GitHub OAuth App |
 | `GITHUB_BASE_URL` | 否，默认 `https://github.com` | 测试时可指向伪造服务 |
 | `GITHUB_API_BASE_URL` | 否，默认 `https://api.github.com` | 测试时可指向伪造服务 |
-| `SITE_ORIGIN` | 是 | 博客站点 origin（`http(s)://host`，不能带路径/query/fragment）；用于 CORS 白名单、`return_to` 校验 |
+| `SITE_ORIGIN` | 服务必填；导入可选 | 博客站点 origin（`http(s)://host`，不能带路径/query/fragment）；用于 CORS 白名单、`return_to` 校验，导入时还可用于抓取页面 `og:title` |
 | `PUBLIC_URL` | 是 | 本服务对外可访问的 origin；用于 OAuth 回调地址 |
 | `OWNER_GITHUB_ID` | 是 | 博主的 GitHub 数字 ID（正整数，`curl https://api.github.com/users/<login>` 返回的 `id`） |
 | `OWNER_EMAIL` | 否，默认空 | 博主通知收件地址；未设置时启动日志会 warn「博主通知已关闭」 |
@@ -59,6 +59,8 @@ docker compose --profile app up -d --build
 | `AUTO_MIGRATE` | 否，默认 `true` | 启动时是否自动执行 migration |
 | `LOG_LEVEL` | 否，默认 `info` | `debug`/`info`/`warn`/`error` |
 | `TRUSTED_PROXIES` | 否，默认 `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 反向代理 IP/CIDR 列表，逗号分隔；非法条目会导致启动失败，详见「部署」 |
+| `GITHUB_TOKEN` | 导入时必填 | GitHub token，仅由 `import-giscus` 读取；所需权限见「导入 giscus 历史数据」 |
+| `GITHUB_GRAPHQL_URL` | 否，默认 `https://api.github.com/graphql` | `import-giscus` 的 GraphQL 端点；主要供测试/本地开发覆盖，生产应保持 HTTPS，只有 localhost 或回环 IP 允许 HTTP |
 
 配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。
 
@@ -87,7 +89,33 @@ Web UI：http://localhost:8025
 |---|---|
 | `serve` | 启动 HTTP 服务 |
 | `migrate` | 只执行数据库 migration 后退出（只需 `DATABASE_URL`） |
+| `import-giscus` | 从 GitHub Discussions 导入 giscus 历史数据 |
+| `rerender` | 用当前渲染规则重新生成全部评论的 `body_html` |
 | `version` | 打印版本号 |
+
+## 导入 giscus 历史数据
+
+先用 `--dry-run` 检查各 Discussion 标题到页面路径的映射；确认无误后去掉该参数正式写入数据库。`--category` 可重复指定，处理顺序与命令行顺序一致。
+
+```bash
+export GITHUB_TOKEN=...
+
+blog-comment import-giscus \
+  --repo owner/blog \
+  --category Announcements \
+  --category Memos \
+  --dry-run
+
+export DATABASE_URL="postgres://$USER@localhost:5432/blog_comment?sslmode=disable"
+blog-comment import-giscus \
+  --repo owner/blog \
+  --category Announcements \
+  --category Memos
+```
+
+GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会检查 commit 历史来补全用户邮箱，还需 `Contents: read`。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions)和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
+
+可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时使用 Discussion 标题。正式导入可安全重跑：已有数据保持不变，只补齐缺少的记录；导入过程不会产生邮件通知。以后渲染规则变化时，可用 `blog-comment rerender` 重新生成全部评论的 `body_html`。
 
 ## 测试
 
@@ -116,12 +144,6 @@ docker run -d --name blog-comment -p 8080:8080 --env-file .env ghcr.io/senshinya
 代理前面还挂着 Cloudflare 时，回源 IP 是 Cloudflare 的边缘节点：要么在代理层用 `CF-Connecting-IP` 覆写 `X-Forwarded-For`（推荐，列表只需信任本地代理），要么把 Cloudflare 的[公开 IP 段](https://www.cloudflare.com/ips/)一并写进 `TRUSTED_PROXIES`。
 
 `TRUSTED_PROXIES` 的每个条目在启动时校验，必须能被解析成 IP（如 `192.168.1.1`）或 CIDR（如 `10.0.0.0/8`）；出现非法条目、或设置了但一个有效条目都没有（例如只写了逗号），启动会直接失败并列出问题条目。
-
-## 未实现的功能
-
-以下能力在设计文档中有描述，但本仓库当前代码尚未实现，属于后续计划：
-
-- **giscus 导入器**：一次性从 giscus/GitHub Discussions 导入历史评论的 `import-giscus` 子命令尚未实现；数据模型中的 `CreatedAt`、`GitHubNodeID` 等字段已为此预留。
 
 ## CI 与镜像
 

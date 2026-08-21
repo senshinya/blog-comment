@@ -23,6 +23,8 @@ func commands() []command {
 	return []command{
 		{"serve", "启动 HTTP 服务", runServe},
 		{"migrate", "执行数据库 migration 后退出", runMigrate},
+		{"import-giscus", "从 GitHub Discussions 导入 giscus 历史数据", runImportGiscus},
+		{"rerender", "用当前渲染规则重新生成全部评论的 body_html", runRerender},
 	}
 }
 

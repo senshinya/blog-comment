@@ -34,4 +34,6 @@ func TestRun_Help(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, run(context.Background(), []string{"help"}, &out))
 	assert.Contains(t, out.String(), "用法")
+	assert.Contains(t, out.String(), "import-giscus")
+	assert.Contains(t, out.String(), "rerender")
 }
