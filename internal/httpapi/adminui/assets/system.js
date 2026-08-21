@@ -9,9 +9,11 @@ const auditMore = document.querySelector("[data-audit-more]");
 let systemData = null;
 let auditCursor = 0;
 let auditAppliedFilters = null;
-let systemGeneration = 0;
+let systemLoadGeneration = 0;
 let auditGeneration = 0;
 let auditBusyControl = null;
+const checkGenerations = new Map();
+const checkingKinds = new Set();
 
 const checkNames = { database: "数据库", smtp: "SMTP", github: "GitHub 导入" };
 const checkStatus = { ok: "正常", failed: "失败", unavailable: "不可用" };
@@ -37,21 +39,26 @@ function renderChecks(data) {
   clear(checks);
   for (const kind of ["database", "smtp", "github"]) {
     const result = data.checks?.[kind];
+    const checking = checkingKinds.has(kind);
+    const configured = data.configured[kind === "github" ? "github_import" : kind];
     const row = element("article", "check-row");
     const copy = element("div", "check-copy"); copy.append(element("strong", "", checkNames[kind]), element("span", "", result ? `${checkStatus[result.status] || result.status} · ${formatTime(result.checked_at)}${result.code ? ` · ${result.code}` : ""}` : "尚未手动检查"));
-    const button = element("button", "button button-quiet", "立即检查"); button.type = "button"; button.dataset.checkKind = kind; button.disabled = !data.configured[kind === "github" ? "github_import" : kind];
+    const button = element("button", "button button-quiet"); button.type = "button"; button.dataset.checkKind = kind;
+    button.textContent = checking ? "检查中…" : "立即检查";
+    button.disabled = !configured || checking;
+    if (checking) button.setAttribute("aria-busy", "true");
     row.append(copy, button); checks.append(row);
   }
 }
 
 async function loadSystem() {
-  const generation = ++systemGeneration;
+  const generation = ++systemLoadGeneration;
   try {
     const data = await api("/api/admin/system");
-    if (generation !== systemGeneration) return;
+    if (generation !== systemLoadGeneration) return;
     renderSystem(data);
   } catch (error) {
-    if (generation !== systemGeneration) return;
+    if (generation !== systemLoadGeneration) return;
     clear(summary); summary.append(emptyState("无法读取系统状态", errorMessage(error)));
     clear(checks); checks.append(emptyState("检查状态不可用", errorMessage(error)));
     toast(errorMessage(error), "danger");
@@ -61,20 +68,27 @@ async function loadSystem() {
 checks.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-check-kind]"); if (!button) return;
   const kind = button.dataset.checkKind;
-  const generation = ++systemGeneration;
-  setBusy(button, true, "检查中…");
+  if (checkingKinds.has(kind)) return;
+  const checkGeneration = (checkGenerations.get(kind) || 0) + 1;
+  checkGenerations.set(kind, checkGeneration);
+  checkingKinds.add(kind);
+  systemLoadGeneration += 1;
+  renderChecks(systemData);
   try {
     const result = await api(`/api/admin/system/checks/${kind}`, { method: "POST" });
-    if (generation !== systemGeneration) return;
+    if (checkGenerations.get(kind) !== checkGeneration) return;
     systemData = { ...systemData, checks: { ...(systemData.checks || {}), [kind]: result } };
-    renderChecks(systemData);
     toast(`${checkNames[kind]}检查完成`, result.status === "ok" ? "success" : "danger");
-    await loadAudit({ reuseApplied: true });
+    void loadAudit({ reuseApplied: true });
   } catch (error) {
-    if (generation !== systemGeneration) return;
+    if (checkGenerations.get(kind) !== checkGeneration) return;
     toast(errorMessage(error), "danger");
   } finally {
-    setBusy(button, false);
+    if (checkGenerations.get(kind) === checkGeneration) {
+      checkingKinds.delete(kind);
+      systemLoadGeneration += 1;
+      renderChecks(systemData);
+    }
   }
 });
 

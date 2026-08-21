@@ -340,18 +340,40 @@ func TestAdminRefreshesRejectOutOfOrderResponses(t *testing.T) {
 	require.True(t, ok)
 	system := string(systemBody)
 	for _, fragment := range []string{
-		"let systemGeneration = 0;",
-		"const generation = ++systemGeneration;",
-		"generation !== systemGeneration",
+		"let systemLoadGeneration = 0;",
+		"const generation = ++systemLoadGeneration;",
+		"generation !== systemLoadGeneration",
 		"let auditGeneration = 0;",
 		"const generation = ++auditGeneration;",
 		"generation !== auditGeneration",
 	} {
 		assert.Contains(t, system, fragment)
 	}
-	assert.GreaterOrEqual(t, strings.Count(system, "++systemGeneration"), 2, "loads and checks share one generation")
 	assert.Contains(t, system, "data.started_at")
 	assert.Contains(t, system, "启动时间")
+}
+
+func TestAdminSystemChecksKeepIndependentInflightState(t *testing.T) {
+	body, _, ok := Asset(AssetPath("system.js"))
+	require.True(t, ok)
+	script := string(body)
+	for _, fragment := range []string{
+		"const checkGenerations = new Map();",
+		"const checkingKinds = new Set();",
+		"const checking = checkingKinds.has(kind);",
+		"button.disabled = !configured || checking;",
+		`button.textContent = checking ? "检查中…" : "立即检查";`,
+		"if (checkingKinds.has(kind)) return;",
+		"const checkGeneration = (checkGenerations.get(kind) || 0) + 1;",
+		"checkGenerations.set(kind, checkGeneration);",
+		"checkingKinds.add(kind);",
+		"checkGenerations.get(kind) !== checkGeneration",
+		"checkingKinds.delete(kind);",
+	} {
+		assert.Contains(t, script, fragment)
+	}
+	assert.GreaterOrEqual(t, strings.Count(script, "systemLoadGeneration += 1;"), 2, "check start and finish both invalidate pending GETs")
+	assert.NotContains(t, script, "let systemGeneration = 0;")
 }
 
 func TestAdminUICSSResponsiveAccessibleAndMotionSafe(t *testing.T) {
