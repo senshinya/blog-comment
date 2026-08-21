@@ -4,6 +4,9 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,11 +46,94 @@ func TestGitHubConfigUsesPublicOwnerContract(t *testing.T) {
 func TestBuildAdminServiceUsesProcessLifecycle(t *testing.T) {
 	st := storetest.Open(t)
 	startedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	svc := buildAdminService(st, "build-version", startedAt)
+	wake := func() {}
+	svc := buildAdminService(st, "build-version", startedAt, true, wake)
 	require.NotNil(t, svc)
 	assert.Same(t, st, svc.Store)
 	assert.Equal(t, "build-version", svc.Version)
 	assert.Equal(t, startedAt, svc.StartedAt)
+	assert.True(t, svc.GitHubTokenAvailable)
+	assert.NotNil(t, svc.Wake)
+}
+
+func TestAdminLifecycleWaitsForEveryBackgroundLoop(t *testing.T) {
+	first := make(chan struct{})
+	second := make(chan struct{})
+	close(first)
+	assert.False(t, waitBackgroundLoops([]<-chan struct{}{first, second}, 20*time.Millisecond),
+		"one closed loop is not enough")
+	close(second)
+	assert.True(t, waitBackgroundLoops([]<-chan struct{}{first, second}, time.Second))
+}
+
+func TestAdminLifecycleRunServeShutdownReleasesRunnerLock(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL 未设置，跳过数据库集成测试")
+	}
+	setServeEnv(t, databaseURL)
+	t.Setenv("GITHUB_TOKEN", "server-token")
+	t.Setenv("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql")
+	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runServe(ctx, nil, io.Discard) }()
+
+	probe := storetest.Open(t)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		lock, acquired, err := probe.AcquireAdminRunnerLock(context.Background())
+		require.NoError(t, err)
+		if !acquired {
+			break
+		}
+		require.NoError(t, lock.Release(context.Background()))
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("serve runner never acquired advisory lock")
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runServe did not finish graceful shutdown")
+	}
+	lock, acquired, err := probe.AcquireAdminRunnerLock(context.Background())
+	require.NoError(t, err)
+	require.True(t, acquired, "runner advisory lock leaked after shutdown")
+	require.NoError(t, lock.Release(context.Background()))
+}
+
+func TestAdminLifecycleRunServeListenerErrorStopsBackgroundBeforeStoreClose(t *testing.T) {
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL 未设置，跳过数据库集成测试")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	setServeEnv(t, databaseURL)
+	t.Setenv("LISTEN_ADDR", listener.Addr().String())
+	started := time.Now()
+	err = runServe(context.Background(), nil, io.Discard)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 服务退出")
+	assert.NotContains(t, strings.ToLower(err.Error()), "postgres://")
+	assert.Less(t, time.Since(started), 5*time.Second, "listener failure must cancel and join background loops promptly")
+
+	probe := storetest.Open(t)
+	lock, acquired, lockErr := probe.AcquireAdminRunnerLock(context.Background())
+	require.NoError(t, lockErr)
+	require.True(t, acquired, "listener-error path leaked runner lock")
+	require.NoError(t, lock.Release(context.Background()))
 }
 
 func TestRunServe_DatabaseErrorDoesNotLeakConfiguration(t *testing.T) {

@@ -308,6 +308,79 @@ func TestAdminJob_InterruptRunning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "interrupted", got.Status)
 	assert.NotNil(t, got.FinishedAt)
+	require.NotNil(t, got.ErrorCode)
+	assert.Equal(t, "interrupted", *got.ErrorCode)
+	require.NotNil(t, got.ErrorSummary)
+	assert.NotContains(t, *got.ErrorSummary, "DATABASE_URL")
+}
+
+func TestAdminRunnerAdvisoryLockIsSingletonAndReacquirable(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+
+	first, acquired, err := s.AcquireAdminRunnerLock(ctx)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, first)
+	t.Cleanup(func() { require.NoError(t, first.Release(context.Background())) })
+
+	second, acquired, err := s.AcquireAdminRunnerLock(ctx)
+	require.NoError(t, err)
+	assert.False(t, acquired)
+	assert.Nil(t, second)
+
+	require.NoError(t, first.Release(ctx))
+	reacquired, acquired, err := s.AcquireAdminRunnerLock(ctx)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, reacquired)
+	require.NoError(t, reacquired.Release(ctx))
+	assert.NoError(t, reacquired.Release(ctx), "release must be idempotent")
+}
+
+func TestAdminRunnerCancellationProbeOnlyAcceptsRunningJobs(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+
+	_, err = s.AdminJobCancellationRequested(ctx, job.ID)
+	assert.ErrorIs(t, err, apperr.ErrConflict)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	cancelled, err := s.AdminJobCancellationRequested(ctx, job.ID)
+	require.NoError(t, err)
+	assert.False(t, cancelled)
+	_, err = s.CancelOrRequestAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	cancelled, err = s.AdminJobCancellationRequested(ctx, job.ID)
+	require.NoError(t, err)
+	assert.True(t, cancelled)
+}
+
+func TestAdminRunnerFinishLinearizesWithCancellationRequest(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+	job, err := s.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = s.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+	_, err = s.CancelOrRequestAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{
+		Status: "succeeded", Result: map[string]any{"processed": 99},
+	}))
+	finished, err := s.GetAdminJob(ctx, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", finished.Status)
+	assert.Empty(t, finished.Result)
+	require.NotNil(t, finished.ErrorCode)
+	assert.Equal(t, "cancelled", *finished.ErrorCode)
+	require.NotNil(t, finished.ErrorSummary)
+	assert.Equal(t, "任务已取消", *finished.ErrorSummary)
 }
 
 func TestAdminJob_HasRecentImportDryRunMatchesAllCriteria(t *testing.T) {

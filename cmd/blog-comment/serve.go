@@ -38,8 +38,11 @@ func githubConfig(cfg *config.Config, log *slog.Logger) auth.GitHubConfig {
 	}
 }
 
-func buildAdminService(st *store.Store, buildVersion string, startedAt time.Time) *admin.Service {
-	return &admin.Service{Store: st, Version: buildVersion, StartedAt: startedAt}
+func buildAdminService(st *store.Store, buildVersion string, startedAt time.Time, githubTokenAvailable bool, wake func()) *admin.Service {
+	return &admin.Service{
+		Store: st, Version: buildVersion, StartedAt: startedAt,
+		GitHubTokenAvailable: githubTokenAvailable, Wake: wake,
+	}
 }
 
 func runServe(ctx context.Context, _ []string, _ io.Writer) error {
@@ -66,7 +69,18 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
 	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)
-	adminSvc := buildAdminService(st, version, startedAt)
+	executors := map[string]admin.Executor{
+		"rerender": admin.NewRerenderExecutor(st),
+	}
+	if cfg.GitHubToken != "" {
+		importExecutor, err := admin.NewImportExecutor(st, cfg.GitHubToken, cfg.GitHubGraphQLURL, cfg.SiteOrigin, log)
+		if err != nil {
+			return err
+		}
+		executors["import_giscus"] = importExecutor
+	}
+	runner := admin.NewRunner(st, executors, log)
+	adminSvc := buildAdminService(st, version, startedAt, cfg.GitHubToken != "", runner.Wake)
 	router := httpapi.NewRouter(httpapi.Deps{
 		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc, Admin: adminSvc, Log: log, Version: version,
 	})
@@ -82,17 +96,28 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
-	go sessionJanitor(runtimeCtx, st, log)
+	janitorDone := make(chan struct{})
+	go func() {
+		sessionJanitor(runtimeCtx, st, log)
+		close(janitorDone)
+	}()
 	workerDone := make(chan struct{})
 	go func() {
 		worker.Run(runtimeCtx)
 		close(workerDone)
 	}()
-	waitWorker := func() {
-		select {
-		case <-workerDone:
-		case <-time.After(worker.BatchTimeout):
-			log.Warn("等待 outbox worker 超时，强制退出")
+	runnerDone := make(chan struct{})
+	go func() {
+		runner.Run(runtimeCtx)
+		close(runnerDone)
+	}()
+	backgroundGrace := worker.BatchTimeout
+	if backgroundGrace < 10*time.Second {
+		backgroundGrace = 10 * time.Second
+	}
+	waitBackground := func() {
+		if !waitBackgroundLoops([]<-chan struct{}{runnerDone, workerDone, janitorDone}, backgroundGrace) {
+			log.Warn("等待后台任务超时，强制退出")
 		}
 	}
 
@@ -106,19 +131,43 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	select {
 	case err := <-errCh:
 		cancelRuntime()
-		waitWorker()
+		waitBackground()
 		if !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("HTTP 服务退出: %w", err)
 		}
 		return nil
 	case <-ctx.Done():
 		log.Info("收到退出信号，开始优雅关闭")
+		cancelRuntime()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := srv.Shutdown(shutdownCtx)
-		waitWorker()
+		waitBackground()
 		return err
 	}
+}
+
+func waitBackgroundLoops(done []<-chan struct{}, grace time.Duration) bool {
+	if grace <= 0 {
+		for _, ch := range done {
+			select {
+			case <-ch:
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for _, ch := range done {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 // sessionJanitor 启动时和之后每天清理一次过期会话。
