@@ -6,10 +6,12 @@
   <div class="admin-shell">{{template "admin-nav" .}}
     <main class="admin-main" id="main-content" tabindex="-1">
       {{template "page-heading" .}}
-      <form class="filter-bar page-enter" method="post" data-comment-filter novalidate>
+      <form class="filter-bar filter-bar-wide page-enter" method="post" data-comment-filter novalidate>
         <label class="field field-grow"><span>正文、作者或页面</span><input type="search" name="search" maxlength="200" placeholder="至少 3 个字符" autocomplete="off"><small class="field-error" data-field-error="search"></small></label>
         <label class="field"><span>状态</span><select name="state"><option value="">全部</option><option value="live">正常</option><option value="deleted">已删除</option></select></label>
         <label class="field"><span>页面 key</span><input name="page_key" maxlength="200" autocomplete="off"></label>
+        <label class="field"><span>开始时间</span><input type="datetime-local" name="created_after" step="1"><small class="field-error" data-field-error="created_after"></small></label>
+        <label class="field"><span>结束时间</span><input type="datetime-local" name="created_before" step="1"><small class="field-error" data-field-error="created_before"></small></label>
         <button class="button button-primary" type="submit">搜索</button>
       </form>
       <section class="section-block page-enter" aria-labelledby="comment-results-title">

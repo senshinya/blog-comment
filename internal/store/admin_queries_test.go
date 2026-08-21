@@ -216,6 +216,65 @@ func TestAdminCommentQueryFiltersOrdersAndProjectsSafeFields(t *testing.T) {
 	assert.Equal(t, first.ID, before[0].ID)
 }
 
+func TestAdminCommentQueryTimeBoundariesPaginationAndParentContext(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	parentAuthor := overviewUser(t, st, 1201, "parent-author")
+	childAuthor := overviewUser(t, st, 1202, "child-author")
+	page, err := st.UpsertPage(ctx, "/context", "Context")
+	require.NoError(t, err)
+	parentAt := time.Date(2026, 8, 22, 9, 30, 0, 0, time.FixedZone("UTC+09", 9*60*60))
+	childAt := parentAt.Add(time.Hour)
+	outsideAt := childAt.Add(time.Second)
+	parent, err := st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: parentAuthor.ID, BodyMD: "parent plain text", BodyHTML: "<p>parent-html-secret</p>", CreatedAt: &parentAt,
+	})
+	require.NoError(t, err)
+	child, err := st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, ParentID: &parent.ID, UserID: childAuthor.ID, Depth: 1,
+		BodyMD: "child plain text", BodyHTML: "<p>child-html-secret</p>", CreatedAt: &childAt,
+	})
+	require.NoError(t, err)
+	_, err = st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: childAuthor.ID, BodyMD: "outside", BodyHTML: "outside-html-secret", CreatedAt: &outsideAt,
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.SoftDeleteComment(ctx, parent.ID))
+
+	boundaryInUTC := childAt.In(time.UTC)
+	rows, err := st.QueryAdminComments(ctx, store.AdminCommentQuery{
+		CreatedAfter: &boundaryInUTC, CreatedBefore: &boundaryInUTC, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "created_at boundaries must be inclusive across time zones")
+	assert.Equal(t, child.ID, rows[0].ID)
+	require.NotNil(t, rows[0].Parent)
+	assert.Equal(t, parent.ID, rows[0].Parent.ID)
+	assert.Equal(t, "parent plain text", rows[0].Parent.BodyMD)
+	assert.Equal(t, "parent-author", rows[0].Parent.AuthorLogin)
+	assert.Equal(t, "parent-author", rows[0].Parent.AuthorName)
+	assert.True(t, rows[0].Parent.CreatedAt.Equal(parentAt))
+	require.NotNil(t, rows[0].Parent.DeletedAt, "soft-deleted parent state must be explicit")
+
+	encoded, err := json.Marshal(rows)
+	require.NoError(t, err)
+	for _, secret := range []string{"parent-html-secret", "child-html-secret", "outside-html-secret", "email"} {
+		assert.NotContains(t, string(encoded), secret)
+	}
+
+	windowStart := parentAt.In(time.UTC)
+	windowEnd := childAt.In(time.UTC)
+	first, err := st.QueryAdminComments(ctx, store.AdminCommentQuery{CreatedAfter: &windowStart, CreatedBefore: &windowEnd, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	assert.Equal(t, child.ID, first[0].ID)
+	second, err := st.QueryAdminComments(ctx, store.AdminCommentQuery{CreatedAfter: &windowStart, CreatedBefore: &windowEnd, BeforeID: child.ID, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	assert.Equal(t, parent.ID, second[0].ID)
+	assert.Nil(t, second[0].Parent)
+}
+
 func TestAdminCommentQueryTreatsSQLWildcardsAsLiteralCharacters(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()

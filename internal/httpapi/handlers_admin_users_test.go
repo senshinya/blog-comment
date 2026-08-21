@@ -52,6 +52,11 @@ func TestAdminUsersQueryReturnsFullEmailOnlyToOwner(t *testing.T) {
 	assert.Equal(t, target.ID, page.Items[0].ID)
 	require.NotNil(t, page.Items[0].Email)
 	assert.Equal(t, email, *page.Items[0].Email)
+	require.NotNil(t, page.Items[0].EmailSource)
+	assert.Equal(t, "oauth", *page.Items[0].EmailSource)
+	assert.True(t, page.Items[0].NotifyReplies)
+	assert.Contains(t, w.Body.String(), `"email_source":"oauth"`)
+	assert.Contains(t, w.Body.String(), `"notify_replies":true`)
 	assert.Equal(t, "https://avatars.githubusercontent.com/u/51", page.Items[0].AvatarURL)
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 }

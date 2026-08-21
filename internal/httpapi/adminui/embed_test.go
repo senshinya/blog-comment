@@ -245,7 +245,34 @@ func TestAdminUIUsesAllAvailableOperationalContextWithoutInventingFields(t *test
 	users, _, ok := Asset(AssetPath("users.js"))
 	require.True(t, ok)
 	assert.Contains(t, string(users), "item.ban_reason")
-	assert.NotContains(t, string(users), "GitHub 提供", "the current DTO does not expose an email source")
+	for _, fragment := range []string{"item.email_source", "item.notify_replies", "GitHub 登录授权", "GitHub 公开资料", "提交记录", "回复通知"} {
+		assert.Contains(t, string(users), fragment)
+	}
+
+	comments, _, ok := Asset(AssetPath("comments.js"))
+	require.True(t, ok)
+	for _, fragment := range []string{"created_after", "created_before", "item.parent.body_md", "item.parent.author.login", "item.parent.deleted_at"} {
+		assert.Contains(t, string(comments), fragment)
+	}
+}
+
+func TestAdminCommentsPaginationUsesAppliedFilterSnapshot(t *testing.T) {
+	body, _, ok := Asset(AssetPath("comments.js"))
+	require.True(t, ok)
+	script := string(body)
+	for _, fragment := range []string{
+		"let appliedFilters = null;",
+		"const reuseFilters = (append || reuseApplied) && appliedFilters;",
+		"const filters = reuseFilters ? appliedFilters : filterValues();",
+		"if (!reuseFilters && !validate(filters)) return;",
+		"if (!reuseFilters && !validate(filters)) return;\n  if (!append) cursor = 0;",
+		"appliedFilters = Object.freeze({ ...filters });",
+		"await load({ reuseApplied: true });",
+	} {
+		assert.Contains(t, script, fragment)
+	}
+	assert.NotContains(t, script, "event.preventDefault(); cursor = 0; load();")
+	assert.NotContains(t, script, "() => { cursor = 0; load(); }")
 }
 
 func TestAdminUICSSResponsiveAccessibleAndMotionSafe(t *testing.T) {

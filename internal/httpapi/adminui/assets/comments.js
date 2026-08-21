@@ -7,18 +7,50 @@ const more = document.querySelector("[data-load-more]");
 const count = document.querySelector("[data-result-count]");
 let cursor = 0;
 let loading = false;
+let appliedFilters = null;
 
-function values() {
+function filterValues() {
   const data = new FormData(form);
-  return { search: String(data.get("search") || "").trim(), state: String(data.get("state") || ""), page_key: String(data.get("page_key") || "").trim(), before_id: cursor, limit: 50 };
+  return {
+    search: String(data.get("search") || "").trim(),
+    state: String(data.get("state") || ""),
+    page_key: String(data.get("page_key") || "").trim(),
+    created_after: localISO(String(data.get("created_after") || "")),
+    created_before: localISO(String(data.get("created_before") || "")),
+  };
+}
+
+function localISO(value) {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
 }
 
 function validate(query) {
   const error = form.querySelector('[data-field-error="search"]');
+  const afterError = form.querySelector('[data-field-error="created_after"]');
+  const beforeError = form.querySelector('[data-field-error="created_before"]');
   error.textContent = "";
+  afterError.textContent = "";
+  beforeError.textContent = "";
   if (query.search && Array.from(query.search).length < 3) {
     error.textContent = "至少输入 3 个字符";
     form.elements.search.focus();
+    return false;
+  }
+  if (form.elements.created_after.value && !query.created_after) {
+    afterError.textContent = "请输入有效时间";
+    form.elements.created_after.focus();
+    return false;
+  }
+  if (form.elements.created_before.value && !query.created_before) {
+    beforeError.textContent = "请输入有效时间";
+    form.elements.created_before.focus();
+    return false;
+  }
+  if (query.created_after && query.created_before && query.created_after > query.created_before) {
+    beforeError.textContent = "结束时间不能早于开始时间";
+    form.elements.created_before.focus();
     return false;
   }
   return true;
@@ -64,14 +96,34 @@ function commentRecord(item) {
   action.dataset.commentId = String(item.id);
   action.dataset.commentAuthor = item.author.login;
   actions.append(action);
-  article.append(head, body, meta, actions);
+  if (item.parent) {
+    const parent = element("aside", "parent-context");
+    parent.setAttribute("aria-label", "父评论上下文");
+    const login = item.parent.author.login;
+    const parentName = item.parent.author.name || login;
+    const parentHead = element("div", "record-meta");
+    parentHead.append(
+      element("strong", "", `回复 ${parentName}${login ? `（@${login}）` : ""}`),
+      element("span", "mono", `#${item.parent.id}`),
+      element("time", "mono", formatTime(item.parent.created_at)),
+    );
+    if (item.parent.deleted_at) parentHead.append(element("span", "badge badge-danger", "父评论已删除"));
+    parent.append(parentHead, element("p", "comment-body", item.parent.body_md));
+    article.append(head, parent, body, meta, actions);
+  } else {
+    article.append(head, body, meta, actions);
+  }
   return article;
 }
 
-async function load({ append = false } = {}) {
+async function load({ append = false, reuseApplied = false } = {}) {
   if (loading) return;
-  const query = values();
-  if (!validate(query)) return;
+  const reuseFilters = (append || reuseApplied) && appliedFilters;
+  const filters = reuseFilters ? appliedFilters : filterValues();
+  if (!reuseFilters && !validate(filters)) return;
+  if (!append) cursor = 0;
+  if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
+  const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true;
   list.setAttribute("aria-busy", "true");
   setBusy(append ? more : form.querySelector('button[type="submit"]'), true, append ? "加载中…" : "搜索中…");
@@ -100,7 +152,7 @@ async function load({ append = false } = {}) {
   }
 }
 
-form.addEventListener("submit", (event) => { event.preventDefault(); cursor = 0; load(); });
+form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
 more.addEventListener("click", () => load({ append: true }));
 list.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-comment-action]");
@@ -118,13 +170,12 @@ list.addEventListener("click", async (event) => {
   try {
     await api(`/api/admin/comments/${id}${restoring ? "/restore" : ""}`, { method: restoring ? "POST" : "DELETE" });
     toast(restoring ? "评论已恢复" : "评论已删除", "success");
-    cursor = 0;
-    await load();
+    await load({ reuseApplied: true });
   } catch (error) {
     toast(errorMessage(error), "danger");
   } finally {
     setBusy(button, false);
   }
 });
-document.querySelector("[data-refresh]")?.addEventListener("click", () => { cursor = 0; load(); });
+document.querySelector("[data-refresh]")?.addEventListener("click", () => load());
 load();

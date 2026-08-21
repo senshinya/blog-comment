@@ -135,6 +135,10 @@ func TestAdminCommentsPage_ProvidesOnlyConfiguredBlogOriginForLinks(t *testing.T
 	w := e.do(http.MethodGet, "/admin/comments", nil, ownerCookie)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `data-site-origin="https://blog.example.com"`)
+	assert.Contains(t, w.Body.String(), `type="datetime-local" name="created_after"`)
+	assert.Contains(t, w.Body.String(), `type="datetime-local" name="created_before"`)
+	assert.Contains(t, w.Body.String(), `data-field-error="created_before"`)
+	assert.Contains(t, w.Body.String(), `class="filter-bar filter-bar-wide page-enter"`)
 }
 
 func TestAdminPages_ContainNoRemoteOrInlineExecutableContent(t *testing.T) {

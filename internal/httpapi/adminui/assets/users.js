@@ -38,7 +38,14 @@ function userRecord(item) {
   const email = element("span", "email-value", item.email || "未公开邮箱");
   main.append(identity, email);
   const facts = element("dl", "facts");
-  const factValues = [["评论", item.comment_count], ["最近活动", formatTime(item.last_comment_at)], ["邮箱记录", item.email ? "已记录" : "不可用"]];
+  const emailSources = { oauth: "GitHub 登录授权", public_profile: "GitHub 公开资料", commit: "提交记录" };
+  const emailSource = item.email ? (emailSources[item.email_source] || "来源未知") : "不可用";
+  const factValues = [
+    ["评论", item.comment_count],
+    ["最近活动", formatTime(item.last_comment_at)],
+    ["邮箱来源", emailSource],
+    ["回复通知", item.notify_replies ? "开启" : "关闭"],
+  ];
   if (item.banned_at) factValues.push(["封禁原因", item.ban_reason || "未填写"]);
   for (const [label, value] of factValues) {
     const pair = element("div"); pair.append(element("dt", "", label), element("dd", "", value)); facts.append(pair);

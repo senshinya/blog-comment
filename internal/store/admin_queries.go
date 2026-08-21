@@ -51,9 +51,20 @@ func (s *Store) GetAdminOverview(ctx context.Context, since time.Time) (*AdminOv
 
 // AdminCommentQuery 是站长评论列表的有界筛选条件。
 type AdminCommentQuery struct {
-	Search, State, PageKey string
-	BeforeID               int64
-	Limit                  int
+	Search, State, PageKey      string
+	CreatedAfter, CreatedBefore *time.Time
+	BeforeID                    int64
+	Limit                       int
+}
+
+// AdminCommentParentRow 是回复列表所需的有界父评论上下文；不读取 HTML 或邮箱。
+type AdminCommentParentRow struct {
+	ID          int64
+	BodyMD      string
+	AuthorLogin string
+	AuthorName  string
+	CreatedAt   time.Time
+	DeletedAt   *time.Time
 }
 
 // AdminCommentRow 只投影管理列表需要的安全字段；不读取 body_html 或用户邮箱。
@@ -72,6 +83,7 @@ type AdminCommentRow struct {
 	AuthorLogin     string
 	AuthorName      string
 	AuthorAvatarURL string
+	Parent          *AdminCommentParentRow
 }
 
 // QueryAdminComments 按 ID 倒序查询评论。Search 中 SQL 通配符按普通字符处理。
@@ -82,16 +94,22 @@ func (s *Store) QueryAdminComments(ctx context.Context, q AdminCommentQuery) ([]
 	}
 	rows, err := s.db.Query(ctx, `
 		SELECT c.id, c.parent_id, c.depth, c.body_md, c.created_at, c.edited_at, c.deleted_at,
-		       p.key, p.title, u.id, u.github_id, u.login, u.name, u.avatar_url
+		       p.key, p.title, u.id, u.github_id, u.login, u.name, u.avatar_url,
+		       parent.id, parent.body_md, parent.created_at, parent.deleted_at,
+		       parent_author.login, parent_author.name
 		FROM comments c
 		JOIN pages p ON p.id = c.page_id
 		JOIN users u ON u.id = c.user_id
+		LEFT JOIN comments parent ON parent.id = c.parent_id
+		LEFT JOIN users parent_author ON parent_author.id = parent.user_id
 		WHERE ($1 = '' OR c.body_md ILIKE $1 ESCAPE '\' OR u.login ILIKE $1 ESCAPE '\' OR p.key ILIKE $1 ESCAPE '\')
 		  AND ($2 = '' OR ($2 = 'live' AND c.deleted_at IS NULL) OR ($2 = 'deleted' AND c.deleted_at IS NOT NULL))
 		  AND ($3 = '' OR p.key = $3)
-		  AND ($4 = 0 OR c.id < $4)
+		  AND ($4::timestamptz IS NULL OR c.created_at >= $4)
+		  AND ($5::timestamptz IS NULL OR c.created_at <= $5)
+		  AND ($6 = 0 OR c.id < $6)
 		ORDER BY c.id DESC
-		LIMIT $5`, pattern, q.State, q.PageKey, q.BeforeID, q.Limit)
+		LIMIT $7`, pattern, q.State, q.PageKey, q.CreatedAfter, q.CreatedBefore, q.BeforeID, q.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -108,15 +126,46 @@ func scanAdminComments(rows pgx.Rows) ([]AdminCommentRow, error) {
 	var out []AdminCommentRow
 	for rows.Next() {
 		var row AdminCommentRow
+		var parentID *int64
+		var parentBody *string
+		var parentCreatedAt *time.Time
+		var parentDeletedAt *time.Time
+		var parentAuthorLogin *string
+		var parentAuthorName *string
 		if err := rows.Scan(
 			&row.ID, &row.ParentID, &row.Depth, &row.BodyMD, &row.CreatedAt, &row.EditedAt, &row.DeletedAt,
 			&row.PageKey, &row.PageTitle, &row.AuthorID, &row.AuthorGitHubID, &row.AuthorLogin, &row.AuthorName, &row.AuthorAvatarURL,
+			&parentID, &parentBody, &parentCreatedAt, &parentDeletedAt, &parentAuthorLogin, &parentAuthorName,
 		); err != nil {
 			return nil, err
+		}
+		if parentID != nil {
+			row.Parent = &AdminCommentParentRow{
+				ID:          *parentID,
+				BodyMD:      parentString(parentBody),
+				AuthorLogin: parentString(parentAuthorLogin),
+				AuthorName:  parentString(parentAuthorName),
+				CreatedAt:   parentTime(parentCreatedAt),
+				DeletedAt:   parentDeletedAt,
+			}
 		}
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+func parentString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func parentTime(value *time.Time) time.Time {
+	if value == nil {
+		return time.Time{}
+	}
+	return *value
 }
 
 // AdminUserQuery 是站长用户列表的有界筛选条件。

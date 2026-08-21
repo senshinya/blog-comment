@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,10 +22,17 @@ func TestAdminCommentsQueryOwnerOnlyAndSafeProjection(t *testing.T) {
 	user, userCookie := e.loginAs(22, "needle-author")
 	page, err := e.store.UpsertPage(context.Background(), "/needle-page", "Needle page")
 	require.NoError(t, err)
-	comment, err := e.store.InsertComment(context.Background(), store.InsertCommentParams{
-		PageID: page.ID, UserID: user.ID, BodyMD: "needle body", BodyHTML: "body-html-secret",
+	parentAt := time.Date(2026, 8, 22, 9, 0, 0, 0, time.FixedZone("UTC+09", 9*60*60))
+	childAt := parentAt.Add(time.Minute)
+	parent, err := e.store.InsertComment(context.Background(), store.InsertCommentParams{
+		PageID: page.ID, UserID: user.ID, BodyMD: "parent context", BodyHTML: "parent-html-secret", CreatedAt: &parentAt,
 	})
 	require.NoError(t, err)
+	comment, err := e.store.InsertComment(context.Background(), store.InsertCommentParams{
+		PageID: page.ID, ParentID: &parent.ID, UserID: user.ID, Depth: 1, BodyMD: "needle body", BodyHTML: "body-html-secret", CreatedAt: &childAt,
+	})
+	require.NoError(t, err)
+	require.NoError(t, e.store.SoftDeleteComment(context.Background(), parent.ID))
 
 	for _, tc := range []struct {
 		name   string
@@ -42,13 +50,19 @@ func TestAdminCommentsQueryOwnerOnlyAndSafeProjection(t *testing.T) {
 		})
 	}
 
-	w := e.doFrom(http.MethodPost, "/api/admin/comments/query", admin.CommentQuery{Search: "needle"}, e.cfg.PublicURL, ownerCookie)
+	w := e.doFrom(http.MethodPost, "/api/admin/comments/query", admin.CommentQuery{Search: "needle", CreatedAfter: &childAt, CreatedBefore: &childAt}, e.cfg.PublicURL, ownerCookie)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	pageResult := decodeJSON[admin.CommentPage](t, w)
 	require.Len(t, pageResult.Items, 1)
 	assert.Equal(t, comment.ID, pageResult.Items[0].ID)
 	assert.Equal(t, "needle body", pageResult.Items[0].BodyMD)
+	require.NotNil(t, pageResult.Items[0].Parent)
+	assert.Equal(t, parent.ID, pageResult.Items[0].Parent.ID)
+	assert.Equal(t, "parent context", pageResult.Items[0].Parent.BodyMD)
+	assert.Equal(t, user.Login, pageResult.Items[0].Parent.Author.Login)
+	require.NotNil(t, pageResult.Items[0].Parent.DeletedAt)
 	assert.NotContains(t, w.Body.String(), "body-html-secret")
+	assert.NotContains(t, w.Body.String(), "parent-html-secret")
 	assert.NotContains(t, w.Body.String(), "email")
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 

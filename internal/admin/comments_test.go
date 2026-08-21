@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,10 +20,44 @@ import (
 func TestAdminCommentMethodsRequireOwnerBeforeValidationOrStore(t *testing.T) {
 	svc := &admin.Service{}
 	actor := admin.Actor{UserID: 7}
-	_, err := svc.QueryComments(context.Background(), actor, admin.CommentQuery{BeforeID: -1, Search: "x"})
+	after := time.Now()
+	before := after.Add(-time.Second)
+	_, err := svc.QueryComments(context.Background(), actor, admin.CommentQuery{BeforeID: -1, Search: "x", CreatedAfter: &after, CreatedBefore: &before})
 	assert.ErrorIs(t, err, apperr.ErrForbidden)
 	assert.ErrorIs(t, svc.DeleteComment(context.Background(), actor, 1, "request-1"), apperr.ErrForbidden)
 	assert.ErrorIs(t, svc.RestoreComment(context.Background(), actor, 1, "request-1"), apperr.ErrForbidden)
+}
+
+func TestAdminQueryCommentsProjectsParentContextAndInclusiveTimeFilter(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	owner := serviceUser(t, st, 1000, "owner")
+	parentAuthor := serviceUser(t, st, 1001, "parent")
+	childAuthor := serviceUser(t, st, 1002, "child")
+	page, err := st.UpsertPage(ctx, "/parent-context", "Parent context")
+	require.NoError(t, err)
+	parentAt := time.Date(2026, 8, 22, 1, 2, 3, 0, time.UTC)
+	childAt := parentAt.Add(time.Minute)
+	parent, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: page.ID, UserID: parentAuthor.ID, BodyMD: "parent body", BodyHTML: "parent html secret", CreatedAt: &parentAt})
+	require.NoError(t, err)
+	child, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: page.ID, ParentID: &parent.ID, UserID: childAuthor.ID, Depth: 1, BodyMD: "child body", BodyHTML: "child html secret", CreatedAt: &childAt})
+	require.NoError(t, err)
+	require.NoError(t, st.SoftDeleteComment(ctx, parent.ID))
+
+	svc := &admin.Service{Store: st}
+	result, err := svc.QueryComments(ctx, admin.Actor{UserID: owner.ID, Owner: true}, admin.CommentQuery{CreatedAfter: &childAt, CreatedBefore: &childAt})
+	require.NoError(t, err)
+	require.Len(t, result.Items, 1)
+	assert.Equal(t, child.ID, result.Items[0].ID)
+	require.NotNil(t, result.Items[0].Parent)
+	assert.Equal(t, parent.ID, result.Items[0].Parent.ID)
+	assert.Equal(t, "parent body", result.Items[0].Parent.BodyMD)
+	assert.Equal(t, "parent", result.Items[0].Parent.Author.Login)
+	require.NotNil(t, result.Items[0].Parent.DeletedAt)
+	encoded, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "html secret")
+	assert.NotContains(t, string(encoded), "email")
 }
 
 func TestAdminQueryCommentsValidatesCapsPaginatesAndSanitizesAvatar(t *testing.T) {
@@ -95,12 +130,15 @@ func TestAdminQueryCommentsRejectsInvalidInputs(t *testing.T) {
 	st := storetest.Open(t)
 	svc := &admin.Service{Store: st}
 	actor := admin.Actor{UserID: 1, Owner: true}
+	after := time.Now()
+	before := after.Add(-time.Second)
 	for name, query := range map[string]admin.CommentQuery{
 		"short search":    {Search: "ab"},
 		"long search":     {Search: strings.Repeat("界", 201)},
 		"negative cursor": {BeforeID: -1},
 		"negative limit":  {Limit: -1},
 		"bad state":       {State: "all"},
+		"reversed time":   {CreatedAfter: &after, CreatedBefore: &before},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := svc.QueryComments(context.Background(), actor, query)

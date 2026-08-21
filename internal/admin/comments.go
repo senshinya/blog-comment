@@ -15,11 +15,13 @@ import (
 const maxCommentSearchRunes = 200
 
 type CommentQuery struct {
-	Search   string `json:"search"`
-	State    string `json:"state"`
-	PageKey  string `json:"page_key"`
-	BeforeID int64  `json:"before_id"`
-	Limit    int    `json:"limit"`
+	Search        string     `json:"search"`
+	State         string     `json:"state"`
+	PageKey       string     `json:"page_key"`
+	CreatedAfter  *time.Time `json:"created_after"`
+	CreatedBefore *time.Time `json:"created_before"`
+	BeforeID      int64      `json:"before_id"`
+	Limit         int        `json:"limit"`
 }
 
 type CommentAuthor struct {
@@ -31,16 +33,30 @@ type CommentAuthor struct {
 }
 
 type CommentEntry struct {
-	ID        int64         `json:"id"`
-	ParentID  *int64        `json:"parent_id"`
-	Depth     int           `json:"depth"`
-	BodyMD    string        `json:"body_md"`
-	PageKey   string        `json:"page_key"`
-	PageTitle string        `json:"page_title"`
-	Author    CommentAuthor `json:"author"`
-	CreatedAt time.Time     `json:"created_at"`
-	EditedAt  *time.Time    `json:"edited_at"`
-	DeletedAt *time.Time    `json:"deleted_at"`
+	ID        int64                 `json:"id"`
+	ParentID  *int64                `json:"parent_id"`
+	Depth     int                   `json:"depth"`
+	BodyMD    string                `json:"body_md"`
+	PageKey   string                `json:"page_key"`
+	PageTitle string                `json:"page_title"`
+	Author    CommentAuthor         `json:"author"`
+	CreatedAt time.Time             `json:"created_at"`
+	EditedAt  *time.Time            `json:"edited_at"`
+	DeletedAt *time.Time            `json:"deleted_at"`
+	Parent    *CommentParentContext `json:"parent,omitempty"`
+}
+
+type CommentParentAuthor struct {
+	Login string `json:"login"`
+	Name  string `json:"name"`
+}
+
+type CommentParentContext struct {
+	ID        int64               `json:"id"`
+	BodyMD    string              `json:"body_md"`
+	Author    CommentParentAuthor `json:"author"`
+	CreatedAt time.Time           `json:"created_at"`
+	DeletedAt *time.Time          `json:"deleted_at"`
 }
 
 type CommentPage struct {
@@ -62,6 +78,9 @@ func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQ
 	if query.State != "" && query.State != "live" && query.State != "deleted" {
 		return nil, apperr.Invalid("state", "值不正确")
 	}
+	if query.CreatedAfter != nil && query.CreatedBefore != nil && query.CreatedAfter.After(*query.CreatedBefore) {
+		return nil, apperr.Invalid("created_before", "不能早于开始时间")
+	}
 	if query.BeforeID < 0 {
 		return nil, apperr.Invalid("before_id", "不能为负数")
 	}
@@ -76,6 +95,7 @@ func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQ
 	}
 	rows, err := s.Store.QueryAdminComments(ctx, store.AdminCommentQuery{
 		Search: query.Search, State: query.State, PageKey: query.PageKey,
+		CreatedAfter: query.CreatedAfter, CreatedBefore: query.CreatedBefore,
 		BeforeID: query.BeforeID, Limit: limit + 1,
 	})
 	if err != nil {
@@ -136,7 +156,7 @@ func (s *Service) mutateComment(
 }
 
 func commentEntry(row store.AdminCommentRow) CommentEntry {
-	return CommentEntry{
+	entry := CommentEntry{
 		ID: row.ID, ParentID: row.ParentID, Depth: row.Depth, BodyMD: row.BodyMD,
 		PageKey: row.PageKey, PageTitle: row.PageTitle,
 		Author: CommentAuthor{
@@ -145,6 +165,14 @@ func commentEntry(row store.AdminCommentRow) CommentEntry {
 		},
 		CreatedAt: row.CreatedAt, EditedAt: row.EditedAt, DeletedAt: row.DeletedAt,
 	}
+	if row.Parent != nil {
+		entry.Parent = &CommentParentContext{
+			ID: row.Parent.ID, BodyMD: row.Parent.BodyMD,
+			Author:    CommentParentAuthor{Login: row.Parent.AuthorLogin, Name: row.Parent.AuthorName},
+			CreatedAt: row.Parent.CreatedAt, DeletedAt: row.Parent.DeletedAt,
+		}
+	}
+	return entry
 }
 
 func safeGitHubAvatar(raw string) string {

@@ -31,6 +31,8 @@ type UserEntry struct {
 	Name          string     `json:"name"`
 	AvatarURL     string     `json:"avatar_url,omitempty"`
 	Email         *string    `json:"email"`
+	EmailSource   *string    `json:"email_source"`
+	NotifyReplies bool       `json:"notify_replies"`
 	BannedAt      *time.Time `json:"banned_at"`
 	BanReason     *string    `json:"ban_reason"`
 	CommentCount  int64      `json:"comment_count"`
@@ -196,7 +198,8 @@ func userEntry(row store.AdminUserRow) UserEntry {
 	u := row.User
 	return UserEntry{
 		ID: u.ID, GitHubID: u.GitHubID, Login: u.Login, Name: u.Name,
-		AvatarURL: safeGitHubAvatar(u.AvatarURL), Email: u.Email, BannedAt: u.BannedAt, BanReason: u.BanReason,
+		AvatarURL: safeGitHubAvatar(u.AvatarURL), Email: u.Email, EmailSource: u.EmailSource,
+		NotifyReplies: u.NotifyReplies, BannedAt: u.BannedAt, BanReason: u.BanReason,
 		CommentCount: row.CommentCount, LastCommentAt: row.LastCommentAt,
 	}
 }
