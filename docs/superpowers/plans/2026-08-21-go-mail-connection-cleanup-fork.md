@@ -13,7 +13,8 @@
 ### Task 1: Snapshot go-mail and close failed post-connect connections
 
 **Files:**
-- Create: `third_party/go-mail/` runtime source snapshot, module files, licenses, and `PATCHES.md`
+- Create: `third_party/go-mail/` runtime source snapshot, including required `internal/dkim`,
+  `internal/ntlm`, and `internal/pkcs7` packages, module files, licenses, and `PATCHES.md`
 - Modify: `third_party/go-mail/client.go`, `go.mod`, and possibly `go.sum`
 - Test: `internal/notify/smtp_test.go`
 
@@ -104,21 +105,29 @@ This is a mechanical copy; do not copy tests, examples, docs, CI, assets, or tes
 
 ```bash
 fork_src=/Users/shinya/.gvm/pkgsets/go1.26.1/global/pkg/mod/github.com/wneessen/go-mail@v0.8.1
-mkdir -p third_party/go-mail/smtp third_party/go-mail/log third_party/go-mail/LICENSES
+mkdir -p third_party/go-mail/smtp third_party/go-mail/log third_party/go-mail/LICENSES \
+  third_party/go-mail/internal/dkim third_party/go-mail/internal/ntlm third_party/go-mail/internal/pkcs7
 find "$fork_src" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/ ';'
 find "$fork_src/smtp" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/smtp/ ';'
 find "$fork_src/log" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/log/ ';'
+find "$fork_src/internal/dkim" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/internal/dkim/ ';'
+find "$fork_src/internal/ntlm" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/internal/ntlm/ ';'
+find "$fork_src/internal/pkcs7" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec cp '{}' third_party/go-mail/internal/pkcs7/ ';'
 cp "$fork_src/go.mod" "$fork_src/go.sum" "$fork_src/LICENSE" third_party/go-mail/
 cp "$fork_src"/LICENSES/*.txt third_party/go-mail/LICENSES/
 chmod -R u+w third_party/go-mail
 ```
 
-Verify 20 root runtime Go files, 10 SMTP files, 3 log files, zero tests, both module files, the root license, and 3 license texts:
+Verify 20 root runtime Go files, 10 SMTP files, 3 log files, 3 DKIM files, 7 NTLM files,
+1 PKCS#7 file, zero tests, both module files, the root license, and 3 license texts:
 
 ```bash
 test "$(find third_party/go-mail -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 20
 test "$(find third_party/go-mail/smtp -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 10
 test "$(find third_party/go-mail/log -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 3
+test "$(find third_party/go-mail/internal/dkim -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 3
+test "$(find third_party/go-mail/internal/ntlm -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 7
+test "$(find third_party/go-mail/internal/pkcs7 -maxdepth 1 -type f -name '*.go' | wc -l | tr -d ' ')" = 1
 test "$(find third_party/go-mail -type f -name '*_test.go' | wc -l | tr -d ' ')" = 0
 test -f third_party/go-mail/go.mod
 test -f third_party/go-mail/go.sum
@@ -205,6 +214,9 @@ diff -u "$fork_src/client.go" third_party/go-mail/client.go
 find "$fork_src" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' ! -name 'client.go' -exec sh -c 'cmp "$1" "third_party/go-mail/$(basename "$1")"' _ '{}' ';'
 find "$fork_src/smtp" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec sh -c 'cmp "$1" "third_party/go-mail/smtp/$(basename "$1")"' _ '{}' ';'
 find "$fork_src/log" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec sh -c 'cmp "$1" "third_party/go-mail/log/$(basename "$1")"' _ '{}' ';'
+find "$fork_src/internal/dkim" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec sh -c 'cmp "$1" "third_party/go-mail/internal/dkim/$(basename "$1")"' _ '{}' ';'
+find "$fork_src/internal/ntlm" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec sh -c 'cmp "$1" "third_party/go-mail/internal/ntlm/$(basename "$1")"' _ '{}' ';'
+find "$fork_src/internal/pkcs7" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -exec sh -c 'cmp "$1" "third_party/go-mail/internal/pkcs7/$(basename "$1")"' _ '{}' ';'
 ```
 
 - [ ] **Step 8: Run all gates**

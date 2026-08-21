@@ -25,7 +25,8 @@ EHLO、STARTTLS 或 AUTH 失败时，部分错误路径不会关闭底层连接�
 ## 文件与依赖边界
 
 - 新增 `third_party/go-mail/`，基线严格来自上游 tag `v0.8.1`。
-- 只保留构建所需的运行时 Go 源码（根包、`smtp/`、`log/`）、上游 `go.mod`/`go.sum`，以及
+- 只保留构建所需的运行时 Go 源码（根包、`smtp/`、`log/`，以及被这些包直接引用的
+  `internal/dkim/`、`internal/ntlm/`、`internal/pkcs7/`）、上游 `go.mod`/`go.sum`，以及
   `LICENSE` 和 `LICENSES/` 中适用的完整许可证文本；不复制测试、示例、文档、CI、assets 或
   testdata。
 - 新增 `third_party/go-mail/PATCHES.md`，记录上游版本、唯一补丁、验证命令和移除条件。
