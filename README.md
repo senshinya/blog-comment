@@ -72,8 +72,8 @@ docker compose --profile app up -d --build
 
 部署时在 GitHub OAuth App 中设置：
 
-- Homepage URL：`PUBLIC_URL` 对应的对外 origin。
-- Authorization callback URL：`${PUBLIC_URL}/auth/github/callback`。评论登录和控制面板共用这一个 callback。
+- Homepage URL：填可公开访问的应用落地页，例如博客首页 `SITE_ORIGIN` 或 `${PUBLIC_URL}/admin`；GitHub 不要求它等于 `PUBLIC_URL`。
+- Authorization callback URL：必须配置本服务使用的 `${PUBLIC_URL}/auth/github/callback`。评论登录和控制面板共用这一个 callback。
 - 把 GitHub 生成的 Client ID 和 Client Secret 通过 `GITHUB_CLIENT_ID` 与 `GITHUB_CLIENT_SECRET` 注入运行环境，不写入镜像、配置仓库或文档。
 
 `PUBLIC_URL` 是评论服务及 `/admin` 的浏览器对外 origin，也用于 OAuth callback 和控制面板请求的 Origin 校验。`SITE_ORIGIN` 是嵌入评论的博客 origin，用于博客 API、`return_to` 与可选的导入页面标题抓取。两者可以相同，也可以分开；都必须是不含 path、query 或 fragment 的精确 `http(s)://host` origin。管理端 POST/写操作只接受这两个已配置 Origin 之一的 JSON 请求，不接受通配或缺失 Origin。
@@ -82,7 +82,7 @@ docker compose --profile app up -d --build
 
 - 用户和邮件页面允许站长按完整或部分邮箱搜索，并直接显示完整邮箱，不脱敏。这是 owner-only 排障能力，不提供全量导出。搜索使用 POST JSON，搜索词不进入 URL、访问日志或管理审计。
 - GitHub 头像只从精确的 `https://avatars.githubusercontent.com` 加载，请求使用 `referrerpolicy="no-referrer"`；非法 URL 或加载失败时回退到 login 首字母。
-- 评论可按状态、页面和时间筛选，且可查看父评论上下文。删除是软删除，并取消该评论未投递的 `pending`/`dead` 通知；恢复只恢复评论，不恢复、创建或补发历史通知邮件。
+- 评论可按状态、页面和时间筛选，且可查看父评论上下文。软删除本身只标记评论：`pending` 通知下次被 worker 领取时会因评论已删除而取消，删除不会立即把 dead 通知改为 `cancelled`。恢复时会永久取消当时的 `pending`/`dead` 历史通知；如果不恢复而手工重试 dead，worker 也会在领取后取消。恢复不创建或补发历史邮件。
 - 邮件页不返回正文或原始 SMTP 错误。`pending` 可取消，`dead` 可重置后重试，`sent` 和 `cancelled` 不可强制重发。邮件 outbox 是 at-least-once 交付：如果 SMTP 已接受邮件，但状态提交结果不可确认，后续重试可能造成重复投递。
 
 管理 HTML 返回 `Cache-Control: no-store`、CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和禁止嵌入的响应头。除受限的 GitHub 头像外，页面不加载第三方脚本、样式、字体或 CDN 资源。
@@ -91,7 +91,7 @@ docker compose --profile app up -d --build
 
 数据库在全局范围最多保留一个维护任务为 `queued` 或 `running`；giscus 导入和 rerender 共用这个限制。runner 使用 PostgreSQL session advisory lock 保证只有一个实例执行任务，未取得锁的实例保持被动。取得锁后，启动恢复会把上次进程遗留的 `running` 标记为 `interrupted`。失败、取消或中断任务的重试会新建记录，并用 `retry_of` 指向旧任务，不覆盖原记录。
 
-**giscus 导入：** 正式任务必须找到同一站长在过去 30 分钟内成功完成的 dry-run，且规范化后的 `owner/repo` 和有序去重 category 参数完全一致。正式导入按 Discussion 分事务提交；失败或取消时，已完成的 Discussion 保留，当前 Discussion 回滚。重试依赖导入器的幂等约束。`GITHUB_TOKEN` 只由服务端环境读取，不出现在浏览器、job 参数、数据库或日志中。对 `serve` 它是可选的：未配置时服务仍启动，但新建或重试导入任务不可用。
+**giscus 导入：** 首次创建正式任务时，必须找到同一站长在过去 30 分钟内成功完成的 dry-run，且规范化后的 `owner/repo` 和有序去重 category 参数完全一致。已进入 `failed`、`cancelled` 或 `interrupted` 的正式任务可以复制原参数并建立 `retry_of` 重试；重试不重新检查 dry-run 或 30 分钟窗口，但仍要求服务端 `GITHUB_TOKEN` 可用且当前没有其他活动任务。正式导入按 Discussion 分事务提交；失败或取消时，已完成的 Discussion 保留，当前 Discussion 回滚。重试依赖导入器的幂等约束。`GITHUB_TOKEN` 只由服务端环境读取，不出现在浏览器、job 参数、数据库或日志中。对 `serve` 它是可选的：未配置时服务仍启动，但新建或重试导入任务不可用。
 
 **rerender：** 执行时会对 `comments` 取 `SHARE ROW EXCLUSIVE` 表锁，并在一个数据库事务中扫描与更新全部评论。执行错误或取消会全部回滚，因此应在维护窗口运行，并预期期间的评论写请求可能等待或超时。失败、取消或中断后可按原参数重试。如果连接在 `COMMIT` 前后中断，提交结果可能无法确认；rerender 是幂等的，可安全重跑。
 
@@ -159,7 +159,9 @@ blog-comment import-giscus \
   --category Memos
 ```
 
-不要把真实 token 直接写进命令行或 shell 历史；上例用隐藏输入，部署环境应交给 secret manager 注入。GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会在用户公开邮箱缺失时检查其最近自有非 fork 仓库的 commit 历史来补全邮箱，需要对允许查询的仓库授予 `Contents: read`。这个跨仓库 commit 邮箱回退会处理个人数据：不要为了补全邮箱而扩大 token 的仓库范围；无法访问的跨仓库邮箱会保持未解析，不阻断导入，可在正式导入汇总中检查数量。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions) 和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
+不要把真实 token 直接写进命令行或 shell 历史；上例用隐藏输入，部署环境应交给 secret manager 注入。GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`。fine-grained PAT 自带所有公开仓库的只读访问，因此读公开 Discussion 和公开 commit 历史不需为邮箱补全另行放宽 `Contents`。导入目标是私有仓库时，选择该仓库的单一 resource owner 和目标仓库，授予 `Discussions: read`；只有确实需要查询 token 可访问的私有 commit 历史时，才对这些已选私有仓库增加 `Contents: read`。
+
+导入器在用户公开邮箱缺失时，会查询该用户最近 10 个自有非 fork 仓库的默认分支 commit 来补全邮箱。fine-grained PAT 只能为一个 resource owner 和其已选仓库授予私有资源权限，不能因此访问任意评论者的私有仓库。不要为补全邮箱扩大私有仓库范围；可读的公开 commit 仍会被解析，越权或不可见的私有 commit 邮箱保持未解析且不阻断导入，可在正式导入汇总中检查数量。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions)、[GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql) 和 [fine-grained PAT 资源选择说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)。
 
 可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时，新建页面的标题为空，且空标题不会覆盖数据库中已有标题。命令会逐条打印 Discussion 编号、标题与映射结果，私有标题敏感时不要共享完整输出。
 

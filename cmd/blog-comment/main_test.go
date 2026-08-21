@@ -54,6 +54,13 @@ func TestREADME_AdminControlPanel(t *testing.T) {
 		"Discussion",
 		"全部回滚",
 		"不显示密钥",
+		"删除不会立即把 dead",
+		"恢复时会永久取消",
+		"首次创建",
+		"重试不重新检查",
+		"公开仓库",
+		"私有仓库",
+		"resource owner",
 	} {
 		t.Run(phrase, func(t *testing.T) {
 			assert.Contains(t, string(body), phrase)

@@ -176,7 +176,7 @@ callback 在校验 state、交换 code 并读取 GitHub `/user` 后分流：
 
 - 输入 `owner/repo` 和一个或多个 category。
 - 先运行 dry-run，展示映射、跳过项与统计。
-- 正式导入只接受 30 分钟内、由同一 owner 完成且参数完全一致的成功 dry-run。
+- 首次创建正式导入时，只接受 30 分钟内、由同一 owner 完成且参数完全一致的成功 dry-run。
 - token 只从服务端环境变量 `GITHUB_TOKEN` 读取；浏览器没有 token 输入框。
 
 **rerender**
@@ -292,7 +292,7 @@ runner 先取得 PostgreSQL session advisory lock，再恢复任务和开始领�
 
 ### 8.4 dry-run 前置条件
 
-正式导入创建时，数据库必须存在一条满足以下条件的成功 dry-run：
+首次创建正式导入时，数据库必须存在一条满足以下条件的成功 dry-run：
 
 - `kind=import_giscus` 且 `params.dry_run=true`；
 - normalized repo 与有序去重后的 categories 完全一致；
@@ -300,6 +300,8 @@ runner 先取得 PostgreSQL session advisory lock，再恢复任务和开始领�
 - `finished_at` 在过去 30 分钟内。
 
 该校验和正式任务入队在同一事务内完成。
+
+已进入 `failed`、`cancelled` 或 `interrupted` 的正式导入任务可以复制安全参数并建立 `retry_of` 重试。该重试不重新检查 dry-run 或 30 分钟窗口，但仍受服务端 token 可用性和单活动任务约束，并依赖导入器的幂等语义。
 
 ## 9. 搜索、隐私与日志
 
@@ -442,7 +444,7 @@ UI 为四类状态提供独立呈现：
 4. 用户与邮件均可按完整或部分邮箱搜索，并向 owner 显示完整邮箱。
 5. 评论可软删除和恢复；恢复不补发历史邮件。
 6. pending 邮件可取消，dead 邮件可重试，sent/cancelled 不可强制重发。
-7. 正式 giscus 导入必须有 30 分钟内同参数成功 dry-run，token 只来自服务端环境。
+7. 首次创建正式 giscus 导入必须有 30 分钟内同参数成功 dry-run；终态重试复制原参数且不重查时间窗口，token 只来自服务端环境。
 8. 长任务记录持久化、同一时间最多一个、可取消、可观察并可从终态重试。
 9. giscus 保持 Discussion 级提交，rerender 保持全事务回滚。
 10. 邮箱搜索词、正文和所有凭据不进入 URL、日志、审计或 job 参数。
