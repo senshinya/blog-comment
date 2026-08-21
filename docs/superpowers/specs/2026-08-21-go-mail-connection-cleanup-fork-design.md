@@ -81,7 +81,10 @@ return client, nil
 第三处来自 T6 outbox worker 的总超时复审。`DialToSMTPClientWithContext` 把较短的调用者 deadline
 写入刚建立的连接，并在 context 取消时推进该连接的 deadline，覆盖 greeting、EHLO、STARTTLS 和
 AUTH。`smtp.Client` 在构造时保存不可变的底层 `deadlineConn`；STARTTLS 只替换协议层的 `conn`，
-`UpdateDeadline` 因此无需读取会变化的字段，也无需等待 SMTP 命令持有的 mutex。
+`UpdateDeadline` 因此无需读取会变化的字段，也无需等待 SMTP 命令持有的 mutex。独立的
+`deadlineMu` 串行处理 deadline 更新。timeout 小于或等于零时，`UpdateDeadline` 先把连接标记为
+terminal，再把底层连接 deadline 设为当前时间；后续正值更新直接返回错误，不能让 `checkConn`
+在 NOOP 成功后重新延长已取消的连接。正值更新先完成时，之后的 terminal 更新仍会覆盖它。
 
 应用层 `SMTPSender` 使用上游已有的 `DialToSMTPClientWithContext`、`SendWithSMTPClient`、
 `CloseWithSMTPClient` 和 `UpdateDeadline`。同一个 `context.AfterFunc` 从发送前保持到关闭完成，
@@ -99,7 +102,9 @@ context 到期时直接中断 socket I/O。发送仍在调用 goroutine 中同�
 第三项补丁增加三个真实 socket 回归：服务端分别卡在 greeting、发送前 NOOP 和 DATA 已接受后的
 `QUIT`。三项都用 100ms context 与更长的客户端固定超时，`Send` 必须在小容差内返回。`QUIT`
 用例还断言结果为 nil，证明已投递邮件不会重试。`TestWorker_BatchTimeoutPersistsFailure` 断言 Sender
-提前结束后，worker 能在总批次 deadline 内提交 attempts 和下次重试时间。
+提前结束后，worker 能在总批次 deadline 内提交 attempts 和下次重试时间。另用 `net.Pipe` 直接测试
+fork 的 `smtp.Client`：正值更新后再取消必须立即到期；取消后再尝试正值更新必须返回错误，后续
+NOOP 不得恢复为阻塞读。
 
 同时重新运行：
 

@@ -65,7 +65,9 @@ type Client struct {
 
 	// deadlineConn is the immutable underlying connection used to interrupt blocked I/O. STARTTLS
 	// wraps conn but continues reading from and writing to this connection.
-	deadlineConn net.Conn
+	deadlineConn     net.Conn
+	deadlineMu       sync.Mutex
+	deadlineTerminal bool
 
 	// debug logging is enabled
 	debug bool
@@ -683,11 +685,22 @@ func (c *Client) HasConnection() bool {
 }
 
 // UpdateDeadline sets a new deadline on the SMTP connection with the specified timeout duration.
+// A non-positive timeout is terminal; later positive updates return an error.
 func (c *Client) UpdateDeadline(timeout time.Duration) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+
 	if c.deadlineConn == nil {
 		return errors.New("smtp: client has no connection")
 	}
-	if err := c.deadlineConn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	deadline := time.Now().Add(timeout)
+	if timeout <= 0 {
+		c.deadlineTerminal = true
+		deadline = time.Now()
+	} else if c.deadlineTerminal {
+		return errors.New("smtp: connection deadline is terminal")
+	}
+	if err := c.deadlineConn.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("smtp: failed to update deadline: %w", err)
 	}
 	return nil

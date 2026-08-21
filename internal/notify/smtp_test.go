@@ -22,6 +22,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/notify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	forksmtp "github.com/wneessen/go-mail/smtp"
 )
 
 type fakeSMTP struct {
@@ -105,6 +106,77 @@ func (f *fakeSMTP) snapshot() (int, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.conns, append([]string(nil), f.mails...)
+}
+
+func newPipeSMTPClient(t *testing.T) *forksmtp.Client {
+	t.Helper()
+
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+	setupResult := make(chan error, 1)
+	go func() {
+		reader := bufio.NewReader(serverConn)
+		if _, err := io.WriteString(serverConn, "220 pipe SMTP ready\r\n"); err != nil {
+			setupResult <- err
+			return
+		}
+		if _, err := reader.ReadString('\n'); err != nil {
+			setupResult <- err
+			return
+		}
+		if _, err := io.WriteString(serverConn, "250 pipe SMTP ready\r\n"); err != nil {
+			setupResult <- err
+			return
+		}
+		setupResult <- nil
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+
+	client, err := forksmtp.NewClient(clientConn, "localhost")
+	require.NoError(t, err)
+	require.NoError(t, client.Hello("localhost"))
+	require.NoError(t, <-setupResult)
+	return client
+}
+
+func requireNoopDeadlineFailure(t *testing.T, client *forksmtp.Client) {
+	t.Helper()
+
+	started := time.Now()
+	err := client.Noop()
+	require.Error(t, err)
+	assert.Less(t, time.Since(started), 100*time.Millisecond,
+		"terminal deadline 后的 NOOP 不得恢复为阻塞读")
+}
+
+func TestSMTPClient_TerminalDeadlineCannotBeExtended(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+	}{
+		{name: "zero", timeout: 0},
+		{name: "already expired", timeout: -time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newPipeSMTPClient(t)
+
+			require.NoError(t, client.UpdateDeadline(tc.timeout))
+			assert.Error(t, client.UpdateDeadline(200*time.Millisecond),
+				"terminal deadline 后的正值更新必须被拒绝")
+			requireNoopDeadlineFailure(t, client)
+		})
+	}
+}
+
+func TestSMTPClient_TerminalDeadlineOverridesEarlierPositiveUpdate(t *testing.T) {
+	client := newPipeSMTPClient(t)
+
+	require.NoError(t, client.UpdateDeadline(200*time.Millisecond))
+	require.NoError(t, client.UpdateDeadline(0))
+	requireNoopDeadlineFailure(t, client)
 }
 
 func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {

@@ -272,7 +272,13 @@ SMTP stalls during setup or shutdown.
 - [ ] In the fork, set the post-connect setup deadline from the shorter dial context and interrupt
   canceled setup through the raw connection. Store an immutable `deadlineConn` when constructing
   `smtp.Client`, then make the existing `UpdateDeadline` use that connection without taking the
-  command mutex. STARTTLS may replace `conn`, but it continues to use `deadlineConn` underneath.
+  command mutex. Protect deadline state with a separate mutex. A non-positive timeout marks the
+  connection terminal before setting its deadline to now; reject later positive updates so
+  `checkConn` cannot revive a canceled connection. STARTTLS may replace `conn`, but it continues to
+  use `deadlineConn` underneath.
+- [ ] Add deterministic `net.Pipe` tests for both update orders. A positive update followed by a
+  terminal update must expire immediately; a terminal update followed by a positive update must
+  reject the extension and leave a subsequent NOOP unable to block.
 - [ ] Do not add `mail.Client.SendWithContext`, `smtp.Client.UpdateDeadlineAt`, or another public
   fork API. Preserve `IsDelivered` priority, aggregate errors, setup cleanup, failed-QUIT cleanup,
   TLS policy, authentication, and encoding.

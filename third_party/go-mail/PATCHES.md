@@ -39,14 +39,17 @@ budget and leave no time to persist the failed attempt.
 `client.go` applies the shorter dial-context deadline during post-connect setup and advances the
 raw connection deadline when that context is canceled. `smtp/smtp.go` stores the immutable
 underlying connection used for deadline updates, so STARTTLS can replace its protocol-facing
-connection without racing cancellation. `internal/notify/SMTPSender` uses the existing
-`DialToSMTPClientWithContext`, `SendWithSMTPClient`, `CloseWithSMTPClient`, and `UpdateDeadline`
-methods; one cancellation callback stays active through close. The fork adds no public API, and
-sending does not continue in a background goroutine.
+connection without racing cancellation. A separate deadline mutex serializes updates. A
+non-positive timeout marks the connection terminal and sets its deadline to now; later positive
+updates fail instead of extending the canceled connection. `internal/notify/SMTPSender` uses the
+existing `DialToSMTPClientWithContext`, `SendWithSMTPClient`, `CloseWithSMTPClient`, and
+`UpdateDeadline` methods; one cancellation callback stays active through close. The fork adds no
+public API, and sending does not continue in a background goroutine.
 
 Application tests stall a real fake SMTP peer before greeting, during NOOP, and after DATA while
 QUIT waits. All three calls follow the caller deadline; the QUIT case remains successful because
-the server already accepted DATA. The worker timeout test verifies that the reserved parent
+the server already accepted DATA. `net.Pipe` tests cover both deadline-update orders and prove that
+a terminal deadline cannot be extended. The worker timeout test verifies that the reserved parent
 deadline is sufficient to persist attempts and retry time.
 
 Removal: when a released upstream version lets one context bound setup, send, and close without
