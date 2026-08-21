@@ -31,12 +31,14 @@ type fakeSMTP struct {
 	password string
 	failNoop bool
 	failRset bool
+	failQuit bool
 
-	mu       sync.Mutex
-	conns    int
-	open     []net.Conn
-	mails    []string
-	handlers sync.WaitGroup
+	mu             sync.Mutex
+	conns          int
+	open           []net.Conn
+	mails          []string
+	quitPeerResult chan error
+	handlers       sync.WaitGroup
 }
 
 func newFakeSMTP(t *testing.T, reject, username, password string) *fakeSMTP {
@@ -45,7 +47,10 @@ func newFakeSMTP(t *testing.T, reject, username, password string) *fakeSMTP {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	fake := &fakeSMTP{listener: listener, reject: reject, username: username, password: password}
+	fake := &fakeSMTP{
+		listener: listener, reject: reject, username: username, password: password,
+		quitPeerResult: make(chan error, 1),
+	}
 	fake.handlers.Add(1)
 	go func() {
 		defer fake.handlers.Done()
@@ -220,6 +225,18 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 				return
 			}
 		case upper == "QUIT":
+			if f.failQuit {
+				if !write("421 connection unavailable\r\n") {
+					return
+				}
+				if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+					f.quitPeerResult <- err
+					return
+				}
+				_, err := reader.ReadByte()
+				f.quitPeerResult <- err
+				return
+			}
 			_ = write("221 bye\r\n")
 			return
 		case upper == "NOOP":
@@ -376,6 +393,30 @@ func TestSMTPSender_RsetFailureAfterDeliveryIsSuccess(t *testing.T) {
 	assert.NoError(t, errs[0])
 	_, mails := fake.snapshot()
 	require.Len(t, mails, 1)
+}
+
+func TestSMTPSender_ClosesConnectionWhenQuitFails(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.failQuit = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "a@example.com", Subject: "a", Text: "a", HTML: "<p>a</p>"},
+	})
+
+	require.Len(t, errs, 1)
+	assert.NoError(t, errs[0])
+	_, mails := fake.snapshot()
+	require.Len(t, mails, 1)
+	select {
+	case peerErr := <-fake.quitPeerResult:
+		assert.ErrorIs(t, peerErr, io.EOF, "QUIT 失败后必须强制关闭 socket")
+	case <-time.After(2 * time.Second):
+		t.Fatal("SMTP peer did not observe connection closure")
+	}
 }
 
 func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {
