@@ -16,15 +16,19 @@ ownership unchanged to the upstream client.
 The patch does not alter public APIs, SMTP commands, TLS policies, authentication selection,
 timeouts, message encoding, or successful connection shutdown.
 
+Removal: when a released upstream version closes every post-connect setup error path, remove this
+patch. Keep the local fork until the other patches below are also available in the same upstream
+version.
+
 ## Patch: force-close after failed QUIT
 
 `CloseWithSMTPClient` still attempts graceful QUIT first. If QUIT fails, it force-closes the
 underlying SMTP connection so a non-221 response cannot leak the socket. If force-close also
 fails, `errors.Join` preserves both errors; the successful QUIT path remains unchanged.
 
-Removal: when a released upstream version closes both every post-connect setup error path and the
-connection after a failed QUIT while preserving both errors, remove the root `replace`, delete
-this directory, upgrade the requirement, and retain both application EOF tests.
+Removal: when a released upstream version closes the connection after a failed QUIT while
+preserving both errors, remove this patch. Keep the local fork until the other patches are also
+available in the same upstream version.
 
 ## Patch: bound the T6 SMTP session by context
 
@@ -48,3 +52,10 @@ deadline is sufficient to persist attempts and retry time.
 Removal: when a released upstream version lets one context bound setup, send, and close without
 background delivery, switch `SMTPSender` to that upstream path and remove this patch. Retain the
 three stalled-I/O tests and the worker timeout test.
+
+## Removing the local fork
+
+Remove the root `replace` and this directory only after one released upstream version covers all
+three patches: post-connect setup cleanup, failed-QUIT cleanup, and complete-session context
+cancellation. Upgrade the requirement and run the EOF, stalled-I/O, worker timeout, race, and
+provenance tests before removing the fork.
