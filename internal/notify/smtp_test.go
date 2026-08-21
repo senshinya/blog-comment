@@ -28,6 +28,7 @@ type fakeSMTP struct {
 	reject   string
 	username string
 	password string
+	failNoop bool
 
 	mu       sync.Mutex
 	conns    int
@@ -219,7 +220,17 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 		case upper == "QUIT":
 			_ = write("221 bye\r\n")
 			return
-		case upper == "RSET", upper == "NOOP":
+		case upper == "NOOP":
+			if f.failNoop {
+				if !write("421 connection unavailable\r\n") {
+					return
+				}
+				continue
+			}
+			if !write("250 OK\r\n") {
+				return
+			}
+		case upper == "RSET":
 			if !write("250 OK\r\n") {
 				return
 			}
@@ -321,6 +332,26 @@ func TestSMTPSender_PerMessageFailure(t *testing.T) {
 	assert.Equal(t, 1, connections)
 	require.Len(t, mails, 1)
 	assert.Contains(t, mails[0], "good@example.com")
+}
+
+func TestSMTPSender_SendConnectionFailureFailsAllUndelivered(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.failNoop = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "a@example.com", Subject: "a", Text: "a", HTML: "<p>a</p>"},
+		{To: "b@example.com", Subject: "b", Text: "b", HTML: "<p>b</p>"},
+	})
+
+	require.Len(t, errs, 2)
+	assert.Error(t, errs[0])
+	assert.Error(t, errs[1])
+	_, mails := fake.snapshot()
+	assert.Empty(t, mails)
 }
 
 func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {
