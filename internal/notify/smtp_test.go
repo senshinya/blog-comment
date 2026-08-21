@@ -3,6 +3,9 @@ package notify_test
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/md5" //nolint:gosec // CRAM-MD5 测试协议要求使用 MD5
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"mime"
@@ -23,6 +26,8 @@ import (
 type fakeSMTP struct {
 	listener net.Listener
 	reject   string
+	username string
+	password string
 
 	mu       sync.Mutex
 	conns    int
@@ -31,13 +36,13 @@ type fakeSMTP struct {
 	handlers sync.WaitGroup
 }
 
-func newFakeSMTP(t *testing.T, reject string) *fakeSMTP {
+func newFakeSMTP(t *testing.T, reject, username, password string) *fakeSMTP {
 	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	fake := &fakeSMTP{listener: listener, reject: reject}
+	fake := &fakeSMTP{listener: listener, reject: reject, username: username, password: password}
 	fake.handlers.Add(1)
 	go func() {
 		defer fake.handlers.Done()
@@ -107,6 +112,8 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 	if !write("220 fake SMTP ready\r\n") {
 		return
 	}
+	authRequired := f.username != "" || f.password != ""
+	authenticated := false
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -122,17 +129,57 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 				return
 			}
 		case upper == "AUTH CRAM-MD5":
-			if !write("334 PDEyMzQuNTY3OEBmYWtlPg==\r\n") {
+			challenge := []byte("<1234.5678@fake>")
+			if !write("334 " + base64.StdEncoding.EncodeToString(challenge) + "\r\n") {
 				return
 			}
-			if _, err := reader.ReadString('\n'); err != nil {
+			response, err := reader.ReadString('\n')
+			if err != nil {
 				return
 			}
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(response))
+			if err != nil {
+				if !write("535 invalid CRAM-MD5 response\r\n") {
+					return
+				}
+				continue
+			}
+			mac := hmac.New(md5.New, []byte(f.password))
+			_, _ = mac.Write(challenge)
+			expected := fmt.Sprintf("%s %x", f.username, mac.Sum(nil))
+			if authRequired && !hmac.Equal(decoded, []byte(expected)) {
+				if !write("535 authentication failed\r\n") {
+					return
+				}
+				continue
+			}
+			authenticated = true
 			if !write("235 authenticated\r\n") {
 				return
 			}
 		case strings.HasPrefix(upper, "AUTH "):
+			if authRequired {
+				if !write("535 authentication failed\r\n") {
+					return
+				}
+				continue
+			}
+			authenticated = true
 			if !write("235 authenticated\r\n") {
+				return
+			}
+		case upper == "*":
+			if !write("501 authentication canceled\r\n") {
+				return
+			}
+		case strings.HasPrefix(upper, "MAIL "):
+			if authRequired && !authenticated {
+				if !write("530 authentication required\r\n") {
+					return
+				}
+				continue
+			}
+			if !write("250 OK\r\n") {
 				return
 			}
 		case strings.HasPrefix(upper, "RCPT "):
@@ -172,7 +219,7 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 		case upper == "QUIT":
 			_ = write("221 bye\r\n")
 			return
-		case strings.HasPrefix(upper, "MAIL "), upper == "RSET", upper == "NOOP":
+		case upper == "RSET", upper == "NOOP":
 			if !write("250 OK\r\n") {
 				return
 			}
@@ -186,7 +233,7 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 }
 
 func TestSMTPSender_SendsBatchOverOneConnection(t *testing.T) {
-	fake := newFakeSMTP(t, "")
+	fake := newFakeSMTP(t, "", "u", "p")
 	host, port := fake.address(t)
 	sender := notify.NewSMTPSender(config.SMTP{
 		Host: host, Port: port, Username: "u", Password: "p",
@@ -236,8 +283,26 @@ func TestSMTPSender_SendsBatchOverOneConnection(t *testing.T) {
 	assert.Contains(t, mails[1], "<p>h2</p>")
 }
 
+func TestSMTPSender_SendsWithoutCredentials(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "a@example.com", Subject: "no auth", Text: "plain", HTML: "<p>html</p>"},
+	})
+
+	require.Len(t, errs, 1)
+	assert.NoError(t, errs[0])
+	connections, mails := fake.snapshot()
+	assert.Equal(t, 1, connections)
+	require.Len(t, mails, 1)
+}
+
 func TestSMTPSender_PerMessageFailure(t *testing.T) {
-	fake := newFakeSMTP(t, "bad@example.com")
+	fake := newFakeSMTP(t, "bad@example.com", "u", "p")
 	host, port := fake.address(t)
 	sender := notify.NewSMTPSender(config.SMTP{
 		Host: host, Port: port, Username: "u", Password: "p", From: "noreply@example.com",
