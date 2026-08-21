@@ -37,7 +37,7 @@ func FetchOGTitle(ctx context.Context, client *http.Client, pageURL string) stri
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, ogTitleMaxBytes))
-	if err != nil || !utf8.Valid(body) {
+	if err != nil {
 		return ""
 	}
 	title, ok := findOGTitle(body)

@@ -117,6 +117,23 @@ func TestFetchOGTitleReadsAtMost256KiBAndClosesBody(t *testing.T) {
 	assert.True(t, body.closed.Load())
 }
 
+func TestFetchOGTitleAcceptsEarlyTitleWhenCutoffSplitsLaterUTF8(t *testing.T) {
+	t.Parallel()
+
+	const maxBytes = 256 << 10
+	earlyMeta := []byte(`<meta property="og:title" content="Early">`)
+	page := append(earlyMeta, bytes.Repeat([]byte("x"), maxBytes-len(earlyMeta)-1)...)
+	page = append(page, []byte("界")...)
+	body := &trackingReadCloser{Reader: bytes.NewReader(page)}
+	client := &http.Client{Transport: ogTitleRoundTripper(func(*http.Request) (*http.Response, error) {
+		return ogTitleResponse(http.StatusOK, body), nil
+	})}
+
+	assert.Equal(t, "Early", importer.FetchOGTitle(context.Background(), client, "https://example.test/cutoff"))
+	assert.Equal(t, int64(maxBytes), body.bytesRead.Load())
+	assert.True(t, body.closed.Load())
+}
+
 func TestFetchOGTitleFailureModes(t *testing.T) {
 	t.Parallel()
 
