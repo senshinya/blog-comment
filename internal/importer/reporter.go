@@ -110,6 +110,10 @@ func (b *ImportProgressBuffer) clone() ImportProgressBuffer {
 }
 
 func importProgressFits(progress ImportProgressBuffer) bool {
+	// Reserve the field name, comma, and maximum decimal width up front so
+	// future omitted-count increments can never make a previously valid buffer
+	// exceed the persistence budget.
+	progress.Omitted = int(^uint(0) >> 1)
 	encoded, err := json.Marshal(progress)
 	return err == nil && len(encoded) < MaxImportProgressBytes
 }

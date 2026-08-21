@@ -138,6 +138,112 @@ func TestReporterBufferRejectsOversizedCategoryOrFinalWithoutMutation(t *testing
 	assert.Less(t, len(after), importer.MaxImportProgressBytes)
 }
 
+func TestReporterBufferReservesOmittedWidthAcrossDigitBoundaries(t *testing.T) {
+	for _, start := range []int{0, 9, 99} {
+		t.Run(fmt.Sprintf("%d_to_%d", start, start+1), func(t *testing.T) {
+			buffer := importProgressAtOmittedCount(t, start)
+			actualBefore, err := json.Marshal(buffer)
+			require.NoError(t, err)
+			reservedBefore := reservedImportProgressJSON(t, buffer)
+			assert.Less(t, len(actualBefore), importer.MaxImportProgressBytes)
+			assert.Less(t, len(reservedBefore), importer.MaxImportProgressBytes,
+				"every successful Apply must reserve the maximum omitted encoding width")
+
+			assert.True(t, buffer.Apply(importer.ImportProgress{
+				Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+				Category:         strings.Repeat("😀", importer.MaxImportCategoryRunes),
+				DiscussionNumber: 1,
+				Title:            strings.Repeat("😀", importer.MaxImportTitleRunes),
+				PageKey:          strings.Repeat("😀", importer.MaxImportPageKeyRunes),
+			}))
+			assert.Equal(t, start+1, buffer.Omitted)
+			actualAfter, err := json.Marshal(buffer)
+			require.NoError(t, err)
+			reservedAfter := reservedImportProgressJSON(t, buffer)
+			assert.Less(t, len(actualAfter), importer.MaxImportProgressBytes)
+			assert.Less(t, len(reservedAfter), importer.MaxImportProgressBytes)
+		})
+	}
+}
+
+func TestReporterBufferReviewerExactNineToTenRegression(t *testing.T) {
+	var buffer importer.ImportProgressBuffer
+	for i := 0; i < 9; i++ {
+		require.True(t, buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+			Title: strings.Repeat("x", importer.MaxImportTitleRunes),
+		}))
+	}
+	for i := 0; i < 331; i++ {
+		require.True(t, buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+			Category: strings.Repeat("x", importer.MaxImportCategoryRunes),
+		}))
+	}
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	candidate := buffer
+	candidate.Categories = append(append([]importer.ImportProgress(nil), buffer.Categories...), importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: strings.Repeat("x", 119),
+	})
+	candidateJSON, err := json.Marshal(candidate)
+	require.NoError(t, err)
+	assert.Len(t, candidateJSON, 61_439)
+	assert.GreaterOrEqual(t, len(reservedImportProgressJSON(t, candidate)), importer.MaxImportProgressBytes)
+
+	assert.False(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: strings.Repeat("x", 119),
+	}), "a category that consumes the omitted-width reserve must be rejected")
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a rejected category must leave the buffer unchanged")
+	assert.Empty(t, buffer.Mappings)
+	assert.Equal(t, 9, buffer.Omitted)
+	assert.Less(t, len(after), importer.MaxImportProgressBytes)
+	assert.Less(t, len(reservedImportProgressJSON(t, buffer)), importer.MaxImportProgressBytes)
+
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+	}))
+	assert.Equal(t, 10, buffer.Omitted)
+	actual, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Less(t, len(actual), importer.MaxImportProgressBytes)
+	assert.Less(t, len(reservedImportProgressJSON(t, buffer)), importer.MaxImportProgressBytes)
+}
+
+func TestReporterBufferRejectsCandidateThatCannotReserveOmittedEncoding(t *testing.T) {
+	const targetActualBytes = 61_439
+	incoming := importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+	}
+	candidate := importer.ImportProgressBuffer{Categories: []importer.ImportProgress{
+		{Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted},
+		incoming,
+	}}
+	emptySize, err := json.Marshal(candidate)
+	require.NoError(t, err)
+	candidate.Categories[0].Category = "x"
+	oneByteSize, err := json.Marshal(candidate)
+	require.NoError(t, err)
+	categoryFieldOverhead := len(oneByteSize) - len(emptySize) - 1
+	candidate.Categories[0].Category = strings.Repeat("x", targetActualBytes-len(emptySize)-categoryFieldOverhead)
+	actualCandidate, err := json.Marshal(candidate)
+	require.NoError(t, err)
+	assert.Len(t, actualCandidate, targetActualBytes)
+	assert.GreaterOrEqual(t, len(reservedImportProgressJSON(t, candidate)), importer.MaxImportProgressBytes)
+
+	buffer := importer.ImportProgressBuffer{Categories: candidate.Categories[:1]}
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.False(t, buffer.Apply(incoming), "Apply must reject a state that leaves no room for omitted growth")
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func TestReporterBufferSanitizesAndBoundsPersistedFields(t *testing.T) {
 	invalidUTF8 := string([]byte{'a', 0xff, 'b'})
 	var buffer importer.ImportProgressBuffer
@@ -182,4 +288,25 @@ func bufferedTitle(t *testing.T, title string) string {
 	}))
 	require.Len(t, buffer.Mappings, 1)
 	return buffer.Mappings[0].Title
+}
+
+func importProgressAtOmittedCount(t *testing.T, omitted int) importer.ImportProgressBuffer {
+	t.Helper()
+	var buffer importer.ImportProgressBuffer
+	for i := 0; i < importer.MaxImportMappingRecords+omitted; i++ {
+		require.True(t, buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+		}))
+	}
+	require.Len(t, buffer.Mappings, importer.MaxImportMappingRecords)
+	require.Equal(t, omitted, buffer.Omitted)
+	return buffer
+}
+
+func reservedImportProgressJSON(t *testing.T, buffer importer.ImportProgressBuffer) []byte {
+	t.Helper()
+	buffer.Omitted = int(^uint(0) >> 1)
+	raw, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	return raw
 }
