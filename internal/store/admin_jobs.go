@@ -229,13 +229,10 @@ func (s *Store) HasRecentImportDryRun(ctx context.Context, requestedBy int64, pa
 // ListAdminJobs 按 created_at、ID 倒序列出任务，支持游标和可选 kind、status 筛选。
 func (s *Store) ListAdminJobs(ctx context.Context, beforeID int64, limit int, kind, status string) ([]AdminJob, error) {
 	rows, err := s.db.Query(ctx, `
-		WITH boundary AS (
-			SELECT created_at, id FROM admin_jobs WHERE id = $1
-		)
 		SELECT `+adminJobCols("j")+`
 		FROM admin_jobs j
-		WHERE ($1 = 0 OR EXISTS (
-			SELECT 1 FROM boundary b WHERE (j.created_at, j.id) < (b.created_at, b.id)
+		WHERE ($1 = 0 OR (j.created_at, j.id) < (
+			SELECT created_at, id FROM admin_jobs WHERE id = $1
 		))
 			AND ($3 = '' OR j.kind = $3)
 			AND ($4 = '' OR j.status = $4)

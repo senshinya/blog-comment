@@ -45,13 +45,10 @@ func (s *Store) InsertAdminAudit(ctx context.Context, audit AdminAudit) error {
 // QueryAdminAudit 按 created_at、ID 倒序查询审计记录，支持游标及可选筛选。
 func (s *Store) QueryAdminAudit(ctx context.Context, q AdminAuditQuery) ([]AdminAudit, error) {
 	rows, err := s.db.Query(ctx, `
-		WITH boundary AS (
-			SELECT created_at, id FROM admin_audit_logs WHERE id = $1
-		)
 		SELECT `+adminAuditCols("a")+`
 		FROM admin_audit_logs a
-		WHERE ($1 = 0 OR EXISTS (
-			SELECT 1 FROM boundary b WHERE (a.created_at, a.id) < (b.created_at, b.id)
+		WHERE ($1 = 0 OR (a.created_at, a.id) < (
+			SELECT created_at, id FROM admin_audit_logs WHERE id = $1
 		))
 			AND ($3 = '' OR a.action = $3)
 			AND ($4 = '' OR a.resource_type = $4)
