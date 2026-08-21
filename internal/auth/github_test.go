@@ -27,10 +27,13 @@ type fakeGitHubOptions struct {
 	userID       int64
 	tokenFailure string
 	userFailure  string
+	emailFailure string
 }
 
 type fakeGitHubServer struct {
 	*httptest.Server
+	tokenCalls atomic.Int64
+	userCalls  atomic.Int64
 	emailCalls atomic.Int64
 }
 
@@ -41,6 +44,7 @@ func fakeGitHub(t *testing.T, opts fakeGitHubOptions) *fakeGitHubServer {
 	fake := &fakeGitHubServer{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		fake.tokenCalls.Add(1)
 		assert.NoError(t, r.ParseForm()) // handler 跑在 server goroutine 里，不能用 require
 		if opts.tokenFailure != "" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -56,6 +60,7 @@ func fakeGitHub(t *testing.T, opts fakeGitHubOptions) *fakeGitHubServer {
 		fmt.Fprint(w, `{"access_token":"tok-123","token_type":"bearer","scope":"user:email"}`)
 	})
 	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+		fake.userCalls.Add(1)
 		assert.Equal(t, "Bearer tok-123", r.Header.Get("Authorization"))
 		if opts.userFailure != "" {
 			w.Header().Set("Content-Type", "application/json")
@@ -68,6 +73,12 @@ func fakeGitHub(t *testing.T, opts fakeGitHubOptions) *fakeGitHubServer {
 	})
 	mux.HandleFunc("/user/emails", func(w http.ResponseWriter, r *http.Request) {
 		fake.emailCalls.Add(1)
+		if opts.emailFailure != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, opts.emailFailure)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `[{"email":"secondary@x.com","primary":false,"verified":true},{"email":"octo@x.com","primary":true,"verified":true}]`)
 	})
@@ -80,6 +91,7 @@ type oauthEnv struct {
 	store  *store.Store
 	router *gin.Engine
 	gh     *fakeGitHubServer
+	github *auth.GitHub
 	logs   *bytes.Buffer
 }
 
@@ -105,7 +117,7 @@ func newOAuthEnvWithOptions(t *testing.T, opts fakeGitHubOptions) *oauthEnv {
 	r.GET("/auth/github/login", g.Login)
 	r.GET("/admin/login", g.AdminLogin)
 	r.GET("/auth/github/callback", g.Callback)
-	return &oauthEnv{store: st, router: r, gh: gh, logs: logs}
+	return &oauthEnv{store: st, router: r, gh: gh, github: g, logs: logs}
 }
 
 // startLogin 发起登录，返回 GitHub 授权 URL 的 query 与 state cookie。
@@ -205,6 +217,59 @@ func TestGitHub_AdminNonOwnerHasNoSideEffects(t *testing.T) {
 	assert.Zero(t, sessions)
 }
 
+func TestGitHub_AdminInvalidStateHasNoSideEffects(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*oauthEnv, *http.Cookie)
+	}{
+		{
+			name: "tampered signature",
+			mutate: func(_ *oauthEnv, ck *http.Cookie) {
+				last := len(ck.Value) - 1
+				replacement := byte('A')
+				if ck.Value[last] == replacement {
+					replacement = 'B'
+				}
+				ck.Value = ck.Value[:last] + string(replacement)
+			},
+		},
+		{
+			name: "expired",
+			mutate: func(e *oauthEnv, _ *http.Cookie) {
+				e.github.Now = func() time.Time { return time.Unix(1_700_000_000, 0).Add(11 * time.Minute) }
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newOAuthEnv(t)
+			if tt.name == "expired" {
+				e.github.Now = func() time.Time { return time.Unix(1_700_000_000, 0) }
+			}
+			q, ck := e.startAdminLogin(t)
+			tt.mutate(e, ck)
+
+			w := e.callback(t, "good-code", q.Get("state"), ck)
+			assert.Equal(t, http.StatusSeeOther, w.Code)
+			cleared := cookieNamed(w, "oauth_state")
+			require.NotNil(t, cleared)
+			assert.Less(t, cleared.MaxAge, 0)
+			assert.Nil(t, cookieNamed(w, auth.CookieName))
+			assert.Zero(t, e.gh.tokenCalls.Load())
+			assert.Zero(t, e.gh.userCalls.Load())
+			assert.Zero(t, e.gh.emailCalls.Load())
+
+			var users, sessions int
+			require.NoError(t, e.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM users`).Scan(&users))
+			require.NoError(t, e.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM sessions`).Scan(&sessions))
+			assert.Zero(t, users)
+			assert.Zero(t, sessions)
+			assert.Contains(t, e.logs.String(), `"class":"state_invalid"`)
+		})
+	}
+}
+
 func TestGitHub_CallbackFailureLogsAreSanitized(t *testing.T) {
 	const (
 		secretCode  = "code-sensitive-fixture"
@@ -230,6 +295,12 @@ func TestGitHub_CallbackFailureLogsAreSanitized(t *testing.T) {
 			code:      "good-code",
 			wantClass: "user_fetch",
 		},
+		{
+			name:      "email endpoint",
+			opts:      fakeGitHubOptions{emailFailure: `{"message":"` + secretToken + ` ` + secretEmail + `"}`},
+			code:      "good-code",
+			wantClass: "email_fetch",
+		},
 	}
 
 	for _, tt := range tests {
@@ -238,7 +309,12 @@ func TestGitHub_CallbackFailureLogsAreSanitized(t *testing.T) {
 			q, ck := e.startAdminLogin(t)
 			w := e.callback(t, tt.code, q.Get("state"), ck)
 			assert.Equal(t, http.StatusSeeOther, w.Code)
-			assert.Equal(t, "https://comment.example.com/admin/access-denied", w.Header().Get("Location"))
+			if tt.wantClass == "email_fetch" {
+				assert.Equal(t, "https://comment.example.com/admin", w.Header().Get("Location"))
+				require.NotNil(t, cookieNamed(w, auth.CookieName))
+			} else {
+				assert.Equal(t, "https://comment.example.com/admin/access-denied", w.Header().Get("Location"))
+			}
 
 			logged, err := io.ReadAll(e.logs)
 			require.NoError(t, err)
