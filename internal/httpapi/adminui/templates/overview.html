@@ -1,0 +1,75 @@
+{{define "admin-head"}}<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{.Title}} · 评论管理</title>
+  <link rel="stylesheet" href="{{.CSSPath}}">
+  <script src="{{.JSPath}}" type="module"></script>
+  <script src="{{.APIPath}}" type="module"></script>
+  <script src="{{.ModulePath}}" type="module"></script>
+</head>{{end}}
+
+{{define "admin-nav"}}<aside class="admin-sidebar" aria-label="管理导航">
+  <div class="brand-row">
+    <a class="brand-lockup" href="/admin" aria-label="评论管理概览">
+      <span class="brand-mark" aria-hidden="true">评</span>
+      <span><strong>评论管理</strong><small>Owner console</small></span>
+    </a>
+    <button class="button button-quiet mobile-logout" type="button" data-logout data-mobile-logout>退出</button>
+  </div>
+  <noscript><p class="noscript-note">控制面板需要启用 JavaScript 才能读取和更新数据。</p></noscript>
+  <nav class="admin-nav" aria-label="主要导航">
+    <a {{if eq .Page "overview"}}class="is-active" aria-current="page"{{end}} href="/admin"><span>概览</span><small>01</small></a>
+    <a {{if eq .Page "comments"}}class="is-active" aria-current="page"{{end}} href="/admin/comments"><span>评论</span><small>02</small></a>
+    <a {{if eq .Page "users"}}class="is-active" aria-current="page"{{end}} href="/admin/users"><span>用户</span><small>03</small></a>
+    <a {{if eq .Page "mail"}}class="is-active" aria-current="page"{{end}} href="/admin/outbox"><span>邮件</span><small>04</small></a>
+    <a {{if eq .Page "jobs"}}class="is-active" aria-current="page"{{end}} href="/admin/jobs"><span>维护</span><small>05</small></a>
+    <a {{if eq .Page "system"}}class="is-active" aria-current="page"{{end}} href="/admin/system"><span>系统</span><small>06</small></a>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="viewer">
+      {{if .AvatarURL}}<span class="viewer-avatar"><img data-avatar src="{{.AvatarURL}}" width="36" height="36" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"><span data-avatar-fallback hidden class="avatar-fallback" aria-hidden="true">{{.Initial}}</span></span>{{else}}<span class="avatar-fallback" aria-hidden="true">{{.Initial}}</span>{{end}}
+      <span class="viewer-copy"><strong>{{.ViewerName}}</strong><small>@{{.ViewerLogin}}</small></span>
+    </div>
+    <button class="button button-quiet" type="button" data-logout>退出</button>
+  </div>
+</aside>{{end}}
+
+{{define "page-heading"}}<header class="page-heading page-enter">
+  <div><p class="eyebrow">{{.Eyebrow}}</p><h1>{{.Title}}</h1><p class="page-description">{{.Description}}</p></div>
+  <button class="button button-quiet refresh-button" type="button" data-refresh>刷新</button>
+</header>{{end}}
+
+{{define "admin-footer"}}<footer class="workspace-footer"><span>blog-comment</span><a href="{{.SiteOrigin}}">返回博客</a></footer><div class="toast" data-toast role="status" aria-live="polite" aria-atomic="true" hidden></div>{{end}}
+
+{{define "confirm-dialog"}}<dialog class="confirm-dialog" data-confirm-dialog aria-labelledby="confirm-title" aria-describedby="confirm-description">
+  <form method="dialog">
+    <p class="eyebrow">需要确认</p>
+    <h2 id="confirm-title" data-dialog-title>确认操作</h2>
+    <p id="confirm-description" data-dialog-description></p>
+    <div class="dialog-actions"><button class="button button-quiet" value="cancel" data-dialog-cancel>取消</button><button class="button button-danger" value="confirm" data-dialog-confirm>确认</button></div>
+  </form>
+</dialog>{{end}}
+
+{{define "overview.html"}}<!doctype html>
+<html lang="zh-CN">
+{{template "admin-head" .}}
+<body data-admin-page="overview">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">{{template "admin-nav" .}}
+    <main class="admin-main" id="main-content" tabindex="-1">
+      {{template "page-heading" .}}
+      <section class="metrics-strip page-enter" aria-label="关键统计" data-overview-metrics>
+        <div class="skeleton-block"><span></span><span></span></div><div class="skeleton-block"><span></span><span></span></div><div class="skeleton-block"><span></span><span></span></div>
+      </section>
+      <dl class="service-strip page-enter" data-overview-service aria-label="服务与能力摘要"><div class="skeleton-block"><span></span><span></span></div></dl>
+      <a class="latest-job page-enter" href="/admin/jobs" data-overview-latest-job aria-live="polite"><span>最近任务</span><strong>正在读取…</strong></a>
+      <div class="overview-columns page-enter">
+        <section class="section-block" aria-labelledby="attention-title"><div class="section-heading"><div><p class="eyebrow">现在</p><h2 id="attention-title">需要留意</h2></div></div><div data-overview-attention class="loading-panel" aria-busy="true">正在读取队列与任务状态…</div></section>
+        <section class="section-block" aria-labelledby="activity-title"><div class="section-heading"><div><p class="eyebrow">审计</p><h2 id="activity-title">最近操作</h2></div></div><ol class="activity-list" data-overview-audit><li class="loading-row">正在读取最近操作…</li></ol></section>
+      </div>
+      {{template "admin-footer" .}}
+    </main>
+  </div>
+</body>
+</html>{{end}}

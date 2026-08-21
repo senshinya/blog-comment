@@ -1,0 +1,31 @@
+{{define "users.html"}}<!doctype html>
+<html lang="zh-CN">
+{{template "admin-head" .}}
+<body data-admin-page="users">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">{{template "admin-nav" .}}
+    <main class="admin-main" id="main-content" tabindex="-1">
+      {{template "page-heading" .}}
+      <form class="filter-bar page-enter" method="post" data-user-filter novalidate>
+        <label class="field field-grow"><span>Login、GitHub ID 或邮箱</span><input type="search" name="search" maxlength="200" placeholder="邮箱将完整显示" autocomplete="off" inputmode="search"><small class="field-error" data-field-error="search"></small></label>
+        <label class="field"><span>状态</span><select name="state"><option value="">全部</option><option value="live">正常</option><option value="banned">已封禁</option></select></label>
+        <button class="button button-primary" type="submit">搜索</button>
+      </form>
+      <p class="privacy-note page-enter"><span aria-hidden="true">●</span> 仅站长可见：搜索结果显示完整邮箱，不写入 URL 或浏览器历史。</p>
+      <section class="section-block page-enter" aria-labelledby="user-results-title">
+        <div class="section-heading"><div><p class="eyebrow">身份目录</p><h2 id="user-results-title">用户记录</h2></div><span class="result-count" data-result-count></span></div>
+        <div class="record-list" data-user-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取用户…</div></div>
+        <button class="button button-quiet load-more" type="button" data-load-more hidden>加载更多</button>
+      </section>
+      {{template "admin-footer" .}}
+      <dialog class="confirm-dialog" data-confirm-dialog aria-labelledby="confirm-title" aria-describedby="confirm-description">
+        <form method="dialog"><p class="eyebrow">权限变更</p><h2 id="confirm-title" data-dialog-title>封禁用户</h2><p id="confirm-description" data-dialog-description></p>
+          <label class="field"><span>原因（可选）</span><textarea name="reason" rows="3" maxlength="500" data-ban-reason></textarea></label>
+          <label class="check-field"><input type="checkbox" data-delete-comments> 同时软删除此用户的评论</label>
+          <div class="dialog-actions"><button class="button button-quiet" value="cancel" data-dialog-cancel>取消</button><button class="button button-danger" value="confirm" data-dialog-confirm>确认</button></div>
+        </form>
+      </dialog>
+    </main>
+  </div>
+</body>
+</html>{{end}}

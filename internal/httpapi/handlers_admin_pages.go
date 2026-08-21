@@ -17,6 +17,12 @@ const adminCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-s
 type adminPageData struct {
 	CSSPath     string
 	JSPath      string
+	APIPath     string
+	ModulePath  string
+	Page        string
+	Title       string
+	Eyebrow     string
+	Description string
 	SiteOrigin  string
 	ViewerName  string
 	ViewerLogin string
@@ -27,14 +33,25 @@ type adminPageData struct {
 func registerAdminPages(r *gin.Engine, d Deps) {
 	r.GET("/admin/login", d.GitHub.AdminLogin)
 	r.GET("/admin/access-denied", adminAccessDenied(d))
-	r.GET("/admin", adminPage(d))
+	for _, page := range []struct {
+		path, name, title, eyebrow, description string
+	}{
+		{"/admin", "overview", "概览", "今日工作台", "先看异常，再处理需要站长介入的事项。"},
+		{"/admin/comments", "comments", "评论", "内容管理", "搜索、删除或恢复评论，正文始终按纯文本显示。"},
+		{"/admin/users", "users", "用户", "身份与权限", "按 login、GitHub ID 或完整邮箱定位用户。"},
+		{"/admin/outbox", "mail", "邮件", "投递队列", "查看完整收件邮箱与安全投递状态。"},
+		{"/admin/jobs", "jobs", "维护任务", "后台作业", "预演导入、执行正式任务并观察持久化进度。"},
+		{"/admin/system", "system", "系统", "运行环境", "检查公开配置、外部连通性与最近管理操作。"},
+	} {
+		r.GET(page.path, adminPage(d, page.name, page.title, page.eyebrow, page.description))
+	}
 }
 
 func registerAdminAssets(r *gin.Engine) {
 	r.GET("/admin/assets/:name", adminAsset)
 }
 
-func adminPage(d Deps) gin.HandlerFunc {
+func adminPage(d Deps, page, title, eyebrow, description string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		viewer := auth.ViewerFrom(c)
 		if !viewer.LoggedIn() {
@@ -46,6 +63,11 @@ func adminPage(d Deps) gin.HandlerFunc {
 			return
 		}
 		data := newAdminPageData(d)
+		data.Page = page
+		data.Title = title
+		data.Eyebrow = eyebrow
+		data.Description = description
+		data.ModulePath = adminui.AssetPath(page + ".js")
 		data.ViewerLogin = viewer.User.Login
 		data.ViewerName = strings.TrimSpace(viewer.User.Name)
 		if data.ViewerName == "" {
@@ -53,7 +75,7 @@ func adminPage(d Deps) gin.HandlerFunc {
 		}
 		data.AvatarURL = adminui.SafeAvatarURL(viewer.User.AvatarURL)
 		data.Initial = initial(viewer.User.Login)
-		renderAdminHTML(c, http.StatusOK, "shell.html", data)
+		renderAdminHTML(c, http.StatusOK, page+".html", data)
 	}
 }
 
@@ -89,6 +111,7 @@ func newAdminPageData(d Deps) adminPageData {
 	return adminPageData{
 		CSSPath:    adminui.AssetPath("admin.css"),
 		JSPath:     adminui.AssetPath("common.js"),
+		APIPath:    adminui.AssetPath("api.js"),
 		SiteOrigin: d.Cfg.SiteOrigin,
 	}
 }

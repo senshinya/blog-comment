@@ -1,0 +1,16 @@
+{{define "system.html"}}<!doctype html>
+<html lang="zh-CN">
+{{template "admin-head" .}}
+<body data-admin-page="system">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">{{template "admin-nav" .}}
+    <main class="admin-main" id="main-content" tabindex="-1">
+      {{template "page-heading" .}}
+      <section class="system-summary page-enter" data-system-summary aria-live="polite" aria-busy="true"><div class="loading-panel">正在读取安全配置摘要…</div></section>
+      <section class="section-block page-enter" aria-labelledby="checks-title"><div class="section-heading"><div><p class="eyebrow">手动检查</p><h2 id="checks-title">连通性</h2></div><p>每项检查独立超时；SMTP 检查不会发送邮件。</p></div><div class="check-list" data-check-list><div class="loading-row">正在读取最近检查…</div></div></section>
+      <section class="section-block page-enter" aria-labelledby="audit-title"><div class="section-heading"><div><p class="eyebrow">写操作</p><h2 id="audit-title">审计日志</h2></div></div><form class="filter-bar compact-filter" method="post" data-audit-filter><label class="field"><span>资源</span><select name="resource_type"><option value="">全部</option><option value="comment">评论</option><option value="user">用户</option><option value="outbox">邮件</option><option value="job">任务</option><option value="system">系统</option></select></label><label class="field"><span>结果</span><select name="outcome"><option value="">全部</option><option value="succeeded">成功</option><option value="rejected">拒绝</option><option value="failed">失败</option></select></label><button class="button button-primary" type="submit">筛选</button></form><div class="record-list" data-audit-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取审计日志…</div></div><button class="button button-quiet load-more" type="button" data-audit-more hidden>加载更多</button></section>
+      {{template "admin-footer" .}}
+    </main>
+  </div>
+</body>
+</html>{{end}}

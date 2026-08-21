@@ -1,0 +1,23 @@
+{{define "mail.html"}}<!doctype html>
+<html lang="zh-CN">
+{{template "admin-head" .}}
+<body data-admin-page="mail">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">{{template "admin-nav" .}}
+    <main class="admin-main" id="main-content" tabindex="-1">
+      {{template "page-heading" .}}
+      <form class="filter-bar filter-bar-wide page-enter" method="post" data-mail-filter novalidate>
+        <label class="field field-grow"><span>收件邮箱</span><input type="search" name="search" maxlength="200" placeholder="完整或至少 3 个字符" autocomplete="off"><small class="field-error" data-field-error="search"></small></label>
+        <label class="field"><span>状态</span><select name="status"><option value="">全部</option><option value="pending">待发送</option><option value="sent">已发送</option><option value="dead">失败</option><option value="cancelled">已取消</option></select></label>
+        <label class="field"><span>类型</span><select name="kind"><option value="">全部</option><option value="owner_new_comment">新评论</option><option value="reply">回复</option></select></label>
+        <label class="field"><span>开始时间</span><input type="datetime-local" name="created_after"></label>
+        <label class="field"><span>结束时间</span><input type="datetime-local" name="created_before"><small class="field-error" data-field-error="created_before"></small></label>
+        <button class="button button-primary" type="submit">搜索</button>
+      </form>
+      <p class="privacy-note page-enter"><span aria-hidden="true">●</span> 完整邮箱仅停留在此 owner-only、no-store 页面；邮件正文与原始 SMTP 错误不会返回。</p>
+      <section class="section-block page-enter" aria-labelledby="mail-results-title"><div class="section-heading"><div><p class="eyebrow">队列状态</p><h2 id="mail-results-title">投递记录</h2></div><span class="result-count" data-result-count></span></div><div class="record-list" data-mail-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取邮件队列…</div></div><button class="button button-quiet load-more" type="button" data-load-more hidden>加载更多</button></section>
+      {{template "admin-footer" .}}{{template "confirm-dialog" .}}
+    </main>
+  </div>
+</body>
+</html>{{end}}

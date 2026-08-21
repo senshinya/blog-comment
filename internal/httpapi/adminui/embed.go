@@ -26,13 +26,20 @@ var (
 )
 
 func init() {
-	assets = make(map[string]embeddedAsset, 2)
-	paths = make(map[string]string, 2)
+	assets = make(map[string]embeddedAsset, 9)
+	paths = make(map[string]string, 9)
 	for _, item := range []struct {
 		name, contentType string
 	}{
 		{name: "admin.css", contentType: "text/css; charset=utf-8"},
 		{name: "common.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "api.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "overview.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "comments.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "users.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "mail.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "jobs.js", contentType: "text/javascript; charset=utf-8"},
+		{name: "system.js", contentType: "text/javascript; charset=utf-8"},
 	} {
 		body, err := files.ReadFile("assets/" + item.name)
 		if err != nil {

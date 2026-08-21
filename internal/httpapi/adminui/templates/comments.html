@@ -1,0 +1,24 @@
+{{define "comments.html"}}<!doctype html>
+<html lang="zh-CN">
+{{template "admin-head" .}}
+<body data-admin-page="comments" data-site-origin="{{.SiteOrigin}}">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="admin-shell">{{template "admin-nav" .}}
+    <main class="admin-main" id="main-content" tabindex="-1">
+      {{template "page-heading" .}}
+      <form class="filter-bar page-enter" method="post" data-comment-filter novalidate>
+        <label class="field field-grow"><span>正文、作者或页面</span><input type="search" name="search" maxlength="200" placeholder="至少 3 个字符" autocomplete="off"><small class="field-error" data-field-error="search"></small></label>
+        <label class="field"><span>状态</span><select name="state"><option value="">全部</option><option value="live">正常</option><option value="deleted">已删除</option></select></label>
+        <label class="field"><span>页面 key</span><input name="page_key" maxlength="200" autocomplete="off"></label>
+        <button class="button button-primary" type="submit">搜索</button>
+      </form>
+      <section class="section-block page-enter" aria-labelledby="comment-results-title">
+        <div class="section-heading"><div><p class="eyebrow">最新优先</p><h2 id="comment-results-title">评论记录</h2></div><span class="result-count" data-result-count></span></div>
+        <div class="record-list" data-comment-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取评论…</div></div>
+        <button class="button button-quiet load-more" type="button" data-load-more hidden>加载更多</button>
+      </section>
+      {{template "admin-footer" .}}{{template "confirm-dialog" .}}
+    </main>
+  </div>
+</body>
+</html>{{end}}
