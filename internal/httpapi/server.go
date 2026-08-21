@@ -24,6 +24,7 @@ type Deps struct {
 	GitHub   *auth.GitHub
 	Comments *comment.Service
 	Admin    *admin.Service
+	System   *admin.SystemService
 	Log      *slog.Logger
 	Version  string
 	// ReactLimiter 为空时用默认的 60 次/分钟；测试可注入固定时钟的限速器。
@@ -111,25 +112,49 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 }
 
 func registerAdminAPI(api *gin.RouterGroup, d Deps) {
-	admin := &adminHandlers{service: d.Admin}
-	api.GET("/overview", admin.overview)
-	api.POST("/audit/query", admin.auditQuery)
-	api.POST("/comments/query", admin.commentsQuery)
-	api.DELETE("/comments/:id", admin.deleteComment)
-	api.POST("/comments/:id/restore", admin.restoreComment)
-	api.POST("/users/query", admin.usersQuery)
-	api.POST("/users/:id/ban", admin.banUser)
-	api.DELETE("/users/:id/ban", admin.unbanUser)
-	api.GET("/bans", admin.listBans)
-	api.POST("/outbox/query", admin.outboxQuery)
-	api.POST("/outbox/:id/cancel", admin.cancelOutbox)
-	api.POST("/outbox/:id/retry", admin.retryOutbox)
-	api.POST("/jobs/import", admin.enqueueImportJob)
-	api.POST("/jobs/rerender", admin.enqueueRerenderJob)
-	api.POST("/jobs/query", admin.queryJobs)
-	api.GET("/jobs/:id", admin.getJob)
-	api.POST("/jobs/:id/cancel", admin.cancelJob)
-	api.POST("/jobs/:id/retry", admin.retryJob)
+	handlers := &adminHandlers{service: d.Admin}
+	systemService := d.System
+	if systemService == nil {
+		startedAt := time.Time{}
+		version := d.Version
+		if d.Admin != nil {
+			startedAt = d.Admin.StartedAt
+			if version == "" {
+				version = d.Admin.Version
+			}
+		}
+		checkers := make(map[admin.CheckKind]admin.Checker)
+		if d.Store != nil {
+			checkers[admin.CheckDatabase] = admin.NewDatabaseChecker(d.Store)
+		}
+		systemService = admin.NewSystemService(admin.SystemServiceConfig{
+			Store: d.Store, Version: version, StartedAt: startedAt,
+			SiteOrigin: d.Cfg.SiteOrigin, PublicURL: d.Cfg.PublicURL,
+			Configured: admin.SystemConfigured{Database: d.Store != nil},
+			Checkers:   checkers, Log: d.Log,
+		})
+	}
+	system := &adminSystemHandlers{service: systemService}
+	api.GET("/overview", handlers.overview)
+	api.POST("/audit/query", handlers.auditQuery)
+	api.POST("/comments/query", handlers.commentsQuery)
+	api.DELETE("/comments/:id", handlers.deleteComment)
+	api.POST("/comments/:id/restore", handlers.restoreComment)
+	api.POST("/users/query", handlers.usersQuery)
+	api.POST("/users/:id/ban", handlers.banUser)
+	api.DELETE("/users/:id/ban", handlers.unbanUser)
+	api.GET("/bans", handlers.listBans)
+	api.POST("/outbox/query", handlers.outboxQuery)
+	api.POST("/outbox/:id/cancel", handlers.cancelOutbox)
+	api.POST("/outbox/:id/retry", handlers.retryOutbox)
+	api.POST("/jobs/import", handlers.enqueueImportJob)
+	api.POST("/jobs/rerender", handlers.enqueueRerenderJob)
+	api.POST("/jobs/query", handlers.queryJobs)
+	api.GET("/jobs/:id", handlers.getJob)
+	api.POST("/jobs/:id/cancel", handlers.cancelJob)
+	api.POST("/jobs/:id/retry", handlers.retryJob)
+	api.GET("/system", system.system)
+	api.POST("/system/checks/:kind", system.check)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

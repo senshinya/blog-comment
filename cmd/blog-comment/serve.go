@@ -69,10 +69,19 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
 	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)
+	systemCheckers := map[admin.CheckKind]admin.Checker{
+		admin.CheckDatabase: admin.NewDatabaseChecker(st),
+		admin.CheckSMTP:     notify.NewSMTPSender(cfg.SMTP),
+	}
 	executors := map[string]admin.Executor{
 		"rerender": admin.NewRerenderExecutor(st),
 	}
 	if cfg.GitHubToken != "" {
+		githubChecker, err := admin.NewGitHubChecker(cfg.GitHubToken, cfg.GitHubGraphQLURL)
+		if err != nil {
+			return err
+		}
+		systemCheckers[admin.CheckGitHub] = githubChecker
 		importExecutor, err := admin.NewImportExecutor(st, cfg.GitHubToken, cfg.GitHubGraphQLURL, cfg.SiteOrigin, log)
 		if err != nil {
 			return err
@@ -81,8 +90,20 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	}
 	runner := admin.NewRunner(st, executors, log)
 	adminSvc := buildAdminService(st, version, startedAt, cfg.GitHubToken != "", runner.Wake)
+	systemSvc := admin.NewSystemService(admin.SystemServiceConfig{
+		Store: st, Version: version, StartedAt: startedAt,
+		SiteOrigin: cfg.SiteOrigin, PublicURL: cfg.PublicURL,
+		Configured: admin.SystemConfigured{
+			Database: cfg.DatabaseURL != "",
+			SMTP: cfg.SMTP.Host != "" && cfg.SMTP.Port > 0 && cfg.SMTP.Username != "" &&
+				cfg.SMTP.Password != "" && cfg.SMTP.From != "",
+			GitHubImport: cfg.GitHubToken != "",
+		},
+		Checkers: systemCheckers, Log: log,
+	})
 	router := httpapi.NewRouter(httpapi.Deps{
-		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc, Admin: adminSvc, Log: log, Version: version,
+		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc,
+		Admin: adminSvc, System: systemSvc, Log: log, Version: version,
 	})
 
 	srv := &http.Server{

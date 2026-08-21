@@ -41,6 +41,7 @@ type fakeSMTP struct {
 	conns          int
 	open           []net.Conn
 	mails          []string
+	commands       []string
 	quitPeerResult chan error
 	handlers       sync.WaitGroup
 }
@@ -106,6 +107,12 @@ func (f *fakeSMTP) snapshot() (int, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.conns, append([]string(nil), f.mails...)
+}
+
+func (f *fakeSMTP) commandSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.commands...)
 }
 
 func newPipeSMTPClient(t *testing.T) *forksmtp.Client {
@@ -209,6 +216,9 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 		}
 		command := strings.TrimRight(line, "\r\n")
 		upper := strings.ToUpper(command)
+		f.mu.Lock()
+		f.commands = append(f.commands, upper)
+		f.mu.Unlock()
 
 		switch {
 		case strings.HasPrefix(upper, "EHLO "), strings.HasPrefix(upper, "HELO "):
@@ -350,6 +360,107 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 				return
 			}
 		}
+	}
+}
+
+func TestSMTPSender_SMTPHealthConnectsAuthenticatesWithoutEnvelope(t *testing.T) {
+	fake := newFakeSMTP(t, "", "health-user", "health-password")
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, Username: "health-user", Password: "health-password",
+		From: "must-not-be-used@example.com",
+	})
+
+	require.NoError(t, sender.Check(context.Background()))
+	commands := fake.commandSnapshot()
+	assert.Condition(t, func() bool {
+		for _, command := range commands {
+			if strings.HasPrefix(command, "AUTH ") {
+				return true
+			}
+		}
+		return false
+	}, "健康检查必须完成 SMTP AUTH")
+	assert.Contains(t, commands, "NOOP")
+	assert.Contains(t, commands, "QUIT")
+	assertSMTPHasNoEnvelope(t, commands)
+	_, mails := fake.snapshot()
+	assert.Empty(t, mails)
+}
+
+func TestSMTPSender_SMTPHealthHonorsContextDuringGreetingNoopAndQuit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stall func(*fakeSMTP)
+	}{
+		{name: "greeting", stall: func(fake *fakeSMTP) { fake.stallGreeting = true }},
+		{name: "noop", stall: func(fake *fakeSMTP) { fake.stallNoop = true }},
+		{name: "quit", stall: func(fake *fakeSMTP) { fake.stallQuit = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeSMTP(t, "", "", "")
+			tc.stall(fake)
+			host, port := fake.address(t)
+			sender := notify.NewSMTPSender(config.SMTP{
+				Host: host, Port: port, From: "must-not-be-used@example.com",
+			})
+			sender.Timeout = 600 * time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+
+			started := time.Now()
+			err := sender.Check(ctx)
+			require.Error(t, err)
+			assert.Less(t, time.Since(started), 500*time.Millisecond)
+			assertSMTPHasNoEnvelope(t, fake.commandSnapshot())
+			_, mails := fake.snapshot()
+			assert.Empty(t, mails)
+		})
+	}
+}
+
+func TestSMTPSender_SMTPHealthReportsAuthenticationAndNoopFailuresWithoutSending(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		username  string
+		password  string
+		configure func(*fakeSMTP, *config.SMTP)
+	}{
+		{
+			name: "authentication", username: "expected", password: "password",
+			configure: func(_ *fakeSMTP, cfg *config.SMTP) {
+				cfg.Username, cfg.Password = "wrong", "credentials"
+			},
+		},
+		{
+			name: "noop",
+			configure: func(fake *fakeSMTP, _ *config.SMTP) {
+				fake.failNoop = true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeSMTP(t, "", tc.username, tc.password)
+			host, port := fake.address(t)
+			cfg := config.SMTP{Host: host, Port: port, From: "must-not-be-used@example.com"}
+			tc.configure(fake, &cfg)
+			sender := notify.NewSMTPSender(cfg)
+
+			require.Error(t, sender.Check(context.Background()))
+			assertSMTPHasNoEnvelope(t, fake.commandSnapshot())
+			_, mails := fake.snapshot()
+			assert.Empty(t, mails)
+		})
+	}
+}
+
+func assertSMTPHasNoEnvelope(t *testing.T, commands []string) {
+	t.Helper()
+	for _, command := range commands {
+		assert.False(t,
+			strings.HasPrefix(command, "MAIL ") || strings.HasPrefix(command, "RCPT ") || command == "DATA",
+			"健康检查不得产生邮件信封或正文命令: %q", command,
+		)
 	}
 }
 

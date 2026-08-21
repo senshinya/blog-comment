@@ -25,6 +25,33 @@ func NewSMTPSender(cfg config.SMTP) *SMTPSender {
 	return &SMTPSender{cfg: cfg, Timeout: 10 * time.Second}
 }
 
+// Check 连接并认证 SMTP，发送 NOOP 后同步关闭连接；它不创建邮件信封或发送正文。
+func (s *SMTPSender) Check(ctx context.Context) error {
+	client, err := s.client()
+	if err != nil {
+		return fmt.Errorf("创建 SMTP 客户端: %w", err)
+	}
+	smtpClient, err := client.DialToSMTPClientWithContext(ctx)
+	if err != nil {
+		return fmt.Errorf("连接 SMTP: %w", err)
+	}
+	finishCancel := bindSMTPContext(ctx, smtpClient)
+
+	checkErr := smtpClient.Noop()
+	closeErr := client.CloseWithSMTPClient(smtpClient)
+	finishCancel()
+	if checkErr != nil {
+		return fmt.Errorf("检查 SMTP: %w", checkErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("关闭 SMTP: %w", closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("检查 SMTP: %w", err)
+	}
+	return nil
+}
+
 func (s *SMTPSender) Send(ctx context.Context, msgs []Message) []error {
 	errs := make([]error, len(msgs))
 	pending := make([]pendingMessage, 0, len(msgs))
@@ -51,16 +78,10 @@ func (s *SMTPSender) Send(ctx context.Context, msgs []Message) []error {
 		fillPendingErrors(errs, pending, fmt.Errorf("连接 SMTP: %w", err))
 		return errs
 	}
-	cancelApplied := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = smtpClient.UpdateDeadline(0)
-		close(cancelApplied)
-	})
+	finishCancel := bindSMTPContext(ctx, smtpClient)
 	defer func() {
 		_ = client.CloseWithSMTPClient(smtpClient)
-		if !stopCancel() {
-			<-cancelApplied
-		}
+		finishCancel()
 	}()
 
 	toSend := make([]*mail.Msg, len(pending))
@@ -79,6 +100,26 @@ func (s *SMTPSender) Send(ctx context.Context, msgs []Message) []error {
 	}
 
 	return errs
+}
+
+type smtpDeadlineUpdater interface {
+	UpdateDeadline(time.Duration) error
+}
+
+// bindSMTPContext keeps cancellation armed until the caller has synchronously closed the
+// connection. UpdateDeadline(0) is terminal in the vendored SMTP client, so no later command
+// can accidentally make a cancelled connection blocking again.
+func bindSMTPContext(ctx context.Context, client smtpDeadlineUpdater) func() {
+	cancelApplied := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = client.UpdateDeadline(0)
+		close(cancelApplied)
+	})
+	return func() {
+		if !stopCancel() {
+			<-cancelApplied
+		}
+	}
 }
 
 func (s *SMTPSender) client() (*mail.Client, error) {
