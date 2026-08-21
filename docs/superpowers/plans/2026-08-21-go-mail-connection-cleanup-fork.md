@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Vendor a minimal, license-complete go-mail v0.8.1 runtime fork whose post-connect dial failures always close the owned socket.
+**Goal:** Vendor a minimal, license-complete go-mail v0.8.1 runtime fork whose failed post-connect setup and failed SMTP shutdown always close the owned socket.
 
-**Architecture:** The root module continues importing `github.com/wneessen/go-mail`, while a local `replace` targets a runtime-only snapshot under `third_party/go-mail`. The fork differs from v0.8.1 in one ownership guard inside `DialToSMTPClientWithContext`; an application-level fake SMTP test proves an AUTH-discovery failure reaches EOF instead of leaking the connection.
+**Architecture:** The root module continues importing `github.com/wneessen/go-mail`, while a version-scoped local `replace` targets a runtime-only snapshot under `third_party/go-mail`. The fork differs from v0.8.1 in two resource-ownership fixes: `DialToSMTPClientWithContext` closes failures before ownership transfer, and `CloseWithSMTPClient` force-closes after a failed `QUIT`. Application-level fake SMTP tests prove both failure paths reach EOF instead of leaking the connection.
 
 **Tech Stack:** Go 1.25+, go-mail v0.8.1, Go modules `replace`, TCP fake SMTP integration tests.
 
@@ -140,12 +140,12 @@ test "$(find third_party/go-mail/LICENSES -type f -name '*.txt' | wc -l | tr -d 
 Move `github.com/wneessen/go-mail v0.8.1` from the indirect block into the direct `require` block in root `go.mod`, remove `// indirect`, and add:
 
 ```go
-replace github.com/wneessen/go-mail => ./third_party/go-mail
+replace github.com/wneessen/go-mail v0.8.1 => ./third_party/go-mail
 ```
 
 Run Step 2 again. Expected: the same timeout-based FAIL, proving the unpatched local snapshot preserves upstream behavior.
 
-- [ ] **Step 5: Apply the only production patch**
+- [ ] **Step 5: Apply the originally approved dial-ownership patch**
 
 In `third_party/go-mail/client.go`, immediately after the successful dial error check, add:
 
@@ -206,7 +206,7 @@ Compile the nested module:
 
 Expected: all runtime packages compile.
 
-Compare the fork with upstream. `client.go` must differ only by the ownership guard; every other runtime file must be byte-identical:
+Compare the fork with upstream. At this implementation stage, `client.go` must differ only by the dial ownership guard; every other runtime file must be byte-identical:
 
 ```bash
 fork_src=/Users/shinya/.gvm/pkgsets/go1.26.1/global/pkg/mod/github.com/wneessen/go-mail@v0.8.1
@@ -240,4 +240,15 @@ git add go.mod go.sum internal/notify/smtp_test.go third_party/go-mail
 git commit -m "fix(notify): fork go-mail to close failed SMTP connections"
 ```
 
-Confirm `git status --short` is empty. Self-review against the design: runtime-only snapshot, complete applicable licenses, exact v0.8.1 provenance, one upstream production diff, and no TLS/Auth/API behavior changes.
+Confirm `git status --short` is empty. Self-review against the design at this implementation stage: runtime-only snapshot, complete applicable licenses, exact v0.8.1 provenance, the approved dial-ownership diff, and no TLS/Auth/API behavior changes.
+
+### Review follow-up: failed QUIT, version-scoped replace, and image licenses
+
+The executed implementation above was subsequently reviewed for shutdown ownership and release packaging. Apply and verify this focused follow-up without rewriting the original RED/GREEN history:
+
+- [ ] Extend the fake SMTP server with a failed-`QUIT` mode that returns a non-221 response and waits for peer closure. Add `TestSMTPSender_ClosesConnectionWhenQuitFails`; first observe RED as a read timeout, then make `CloseWithSMTPClient` force-close after `Quit` fails and observe GREEN as `io.EOF`. Preserve a simultaneous close error with `errors.Join`; leave successful `QUIT` unchanged.
+- [ ] Update `PATCHES.md` so the fork documents exactly two ownership fixes and removes the fork only after an upstream release covers both.
+- [ ] Scope the root replacement to `github.com/wneessen/go-mail v0.8.1`, prove `go mod tidy -diff` is empty, and use `go list -m -json github.com/wneessen/go-mail` to confirm the selected version resolves to the local directory.
+- [ ] Copy `third_party/go-mail/LICENSE` and `third_party/go-mail/LICENSES/` into `/licenses/go-mail/` in the final image. Keep the module-metadata-only cache-layer copy before `go mod download`; if Docker is unavailable locally, statically verify every source path and leave the real image build to CI.
+- [ ] Re-run the cache-layer temporary-directory equivalent, nested-module compilation, targeted SMTP race test, root formatter/vet/lint/full DB race gates, tidy diff, and whitespace check.
+- [ ] Re-run provenance checks: `client.go` may differ only in the dial ownership guard/transfer and failed-`QUIT` force-close; all other runtime sources and copied module/license files remain byte-identical to v0.8.1.

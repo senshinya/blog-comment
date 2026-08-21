@@ -55,4 +55,4 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-replace github.com/wneessen/go-mail => ./third_party/go-mail
+replace github.com/wneessen/go-mail v0.8.1 => ./third_party/go-mail

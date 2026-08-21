@@ -18,6 +18,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM gcr.io/distroless/static-debian12:nonroot
 LABEL org.opencontainers.image.source="https://github.com/senshinya/blog-comment"
 COPY --from=build /out/blog-comment /blog-comment
+COPY third_party/go-mail/LICENSE /licenses/go-mail/LICENSE
+COPY third_party/go-mail/LICENSES /licenses/go-mail/LICENSES
 EXPOSE 8080
 ENTRYPOINT ["/blog-comment"]
 CMD ["serve"]
