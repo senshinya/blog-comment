@@ -29,6 +29,7 @@ type fakeSMTP struct {
 	username string
 	password string
 	failNoop bool
+	failRset bool
 
 	mu       sync.Mutex
 	conns    int
@@ -231,6 +232,10 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 				return
 			}
 		case upper == "RSET":
+			if f.failRset {
+				_ = write("451 reset failed\r\n")
+				return
+			}
 			if !write("250 OK\r\n") {
 				return
 			}
@@ -352,6 +357,24 @@ func TestSMTPSender_SendConnectionFailureFailsAllUndelivered(t *testing.T) {
 	assert.Error(t, errs[1])
 	_, mails := fake.snapshot()
 	assert.Empty(t, mails)
+}
+
+func TestSMTPSender_RsetFailureAfterDeliveryIsSuccess(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.failRset = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "a@example.com", Subject: "a", Text: "a", HTML: "<p>a</p>"},
+	})
+
+	require.Len(t, errs, 1)
+	assert.NoError(t, errs[0])
+	_, mails := fake.snapshot()
+	require.Len(t, mails, 1)
 }
 
 func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {
