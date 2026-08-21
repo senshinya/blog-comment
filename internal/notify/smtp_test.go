@@ -25,13 +25,14 @@ import (
 )
 
 type fakeSMTP struct {
-	listener net.Listener
-	reject   string
-	username string
-	password string
-	failNoop bool
-	failRset bool
-	failQuit bool
+	listener  net.Listener
+	reject    string
+	username  string
+	password  string
+	failNoop  bool
+	failRset  bool
+	failQuit  bool
+	stallNoop bool
 
 	mu             sync.Mutex
 	conns          int
@@ -240,6 +241,10 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 			_ = write("221 bye\r\n")
 			return
 		case upper == "NOOP":
+			if f.stallNoop {
+				_, _ = reader.ReadByte()
+				return
+			}
 			if f.failNoop {
 				if !write("421 connection unavailable\r\n") {
 					return
@@ -375,6 +380,28 @@ func TestSMTPSender_SendConnectionFailureFailsAllUndelivered(t *testing.T) {
 	assert.Error(t, errs[1])
 	_, mails := fake.snapshot()
 	assert.Empty(t, mails)
+}
+
+func TestSMTPSender_SendHonorsContextDeadlineDuringStalledIO(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.stallNoop = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+	sender.Timeout = 600 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	errs := sender.Send(ctx, []notify.Message{
+		{To: "a@example.com", Subject: "stalled", Text: "plain", HTML: "<p>html</p>"},
+	})
+	elapsed := time.Since(started)
+
+	require.Len(t, errs, 1)
+	assert.Error(t, errs[0])
+	assert.Less(t, elapsed, 350*time.Millisecond, "Send 不得越过调用者 context deadline")
 }
 
 func TestSMTPSender_RsetFailureAfterDeliveryIsSuccess(t *testing.T) {

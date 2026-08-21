@@ -680,12 +680,16 @@ func (c *Client) HasConnection() bool {
 
 // UpdateDeadline sets a new deadline on the SMTP connection with the specified timeout duration.
 func (c *Client) UpdateDeadline(timeout time.Duration) error {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
+	return c.UpdateDeadlineAt(time.Now().Add(timeout))
+}
+
+// UpdateDeadlineAt sets an absolute deadline on the SMTP connection. net.Conn permits deadline
+// updates concurrently with blocked reads and writes, which lets callers interrupt in-flight I/O.
+func (c *Client) UpdateDeadlineAt(deadline time.Time) error {
 	if c.conn == nil {
 		return errors.New("smtp: client has no connection")
 	}
-	if err := c.conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	if err := c.conn.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("smtp: failed to update deadline: %w", err)
 	}
 	return nil

@@ -1424,6 +1424,42 @@ func (c *Client) Send(messages ...*Msg) (returnErr error) {
 	return c.SendWithSMTPClient(c.smtpClient, messages...)
 }
 
+// SendWithContext attempts to send one or more Msg while applying context cancellation and
+// deadlines to the active SMTP connection. Sending remains synchronous; cancellation interrupts
+// blocked network I/O by advancing the connection deadline.
+func (c *Client) SendWithContext(ctx context.Context, messages ...*Msg) (returnErr error) {
+	c.sendMutex.Lock()
+	defer c.sendMutex.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mutex.RLock()
+	client := c.smtpClient
+	c.mutex.RUnlock()
+	if client == nil {
+		return c.SendWithSMTPClient(client, messages...)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := client.UpdateDeadlineAt(deadline); err != nil {
+			return fmt.Errorf("failed to apply context deadline: %w", err)
+		}
+	}
+
+	cancelApplied := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = client.UpdateDeadlineAt(time.Now())
+		close(cancelApplied)
+	})
+	defer func() {
+		if !stopCancel() {
+			<-cancelApplied
+		}
+	}()
+
+	return c.SendWithSMTPClient(client, messages...)
+}
+
 // SendWithSMTPClient attempts to send one or more Msg using a provided smtp.Client with an
 // established connection to the SMTP server. If the smtp.Client has no active connection to
 // the server, SendWithSMTPClient will fail with an error. For each of the provided Msg, it

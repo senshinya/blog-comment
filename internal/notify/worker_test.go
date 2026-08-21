@@ -1,8 +1,10 @@
 package notify_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -18,6 +20,26 @@ import (
 
 func quietLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func captureLog() (*slog.Logger, *bytes.Buffer) {
+	var output bytes.Buffer
+	return slog.New(slog.NewTextHandler(&output, nil)), &output
+}
+
+type waitForCancelSender struct {
+	elapsed chan time.Duration
+}
+
+func (s *waitForCancelSender) Send(ctx context.Context, msgs []notify.Message) []error {
+	started := time.Now()
+	<-ctx.Done()
+	s.elapsed <- time.Since(started)
+	errs := make([]error, len(msgs))
+	for i := range errs {
+		errs[i] = ctx.Err()
+	}
+	return errs
 }
 
 func enqueueRaw(t *testing.T, st *store.Store, to, subject, text string, commentID *int64, nextAttemptAt time.Time) int64 {
@@ -152,6 +174,34 @@ func TestWorker_RetryBackoffThenDead(t *testing.T) {
 	assert.Zero(t, sender.Count())
 }
 
+func TestWorker_FailureLogDoesNotLeakRecipientOrError(t *testing.T) {
+	st := storetest.Open(t)
+	sensitiveError := "SMTP failure for private-recipient@example.com: secret-token"
+	sender := &notify.MemorySender{FailAll: errors.New(sensitiveError)}
+	log, output := captureLog()
+	worker := notify.NewWorker(st, sender, log)
+	now := time.Date(2026, 8, 21, 8, 30, 0, 123456000, time.UTC)
+	worker.Now = func() time.Time { return now }
+	id := enqueueRaw(t, st, "private-recipient@example.com", "subject", "text", nil, now.Add(-time.Second))
+
+	claimed, err := worker.RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, claimed)
+
+	logs := output.String()
+	assert.NotContains(t, logs, "private-recipient@example.com")
+	assert.NotContains(t, logs, "secret-token")
+	assert.NotContains(t, logs, sensitiveError)
+	assert.Contains(t, logs, fmt.Sprintf("outbox_id=%d", id))
+	assert.Contains(t, logs, "kind=reply")
+	assert.Contains(t, logs, "attempts=1")
+	assert.Contains(t, logs, "next_attempt_at=")
+
+	got, err := st.GetOutboxEmail(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, sensitiveError, derefOr(got.LastError, ""), "完整错误仍应留在数据库供排障")
+}
+
 func TestWorker_RecoversAfterFailure(t *testing.T) {
 	st := storetest.Open(t)
 	sender := &notify.MemorySender{FailAll: errors.New("x")}
@@ -236,4 +286,91 @@ func TestWorker_BatchSizeAndWake(t *testing.T) {
 			return false
 		}
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestWorker_BatchTimeoutPersistsFailure(t *testing.T) {
+	st := storetest.Open(t)
+	sender := &waitForCancelSender{elapsed: make(chan time.Duration, 1)}
+	worker := notify.NewWorker(st, sender, quietLog())
+	now := time.Date(2026, 8, 21, 12, 0, 0, 123456000, time.UTC)
+	worker.Now = func() time.Time { return now }
+	worker.BatchTimeout = 300 * time.Millisecond
+	worker.PollInterval = time.Hour
+	id := enqueueRaw(t, st, "a@x.com", "subject", "text", nil, now.Add(-time.Second))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("worker did not stop")
+		}
+	})
+	started := time.Now()
+	go func() {
+		worker.Run(ctx)
+		close(done)
+	}()
+
+	var sendElapsed time.Duration
+	select {
+	case sendElapsed = <-sender.elapsed:
+	case <-time.After(worker.BatchTimeout + time.Second):
+		t.Fatal("sender did not observe its deadline")
+	}
+	assert.Less(t, sendElapsed, worker.BatchTimeout, "发送 deadline 必须早于批次总 deadline")
+	require.Eventually(t, func() bool {
+		got, err := st.GetOutboxEmail(context.Background(), id)
+		return err == nil && got.Attempts == 1 && got.Status == "pending"
+	}, worker.BatchTimeout, 10*time.Millisecond)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("worker did not return within the batch timeout budget")
+	}
+	assert.LessOrEqual(t, time.Since(started), worker.BatchTimeout+100*time.Millisecond)
+}
+
+func TestWorker_MixedCancelledAndLiveResultsStayAligned(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	user, err := st.UpsertUserFromOAuth(ctx, store.UpsertUserParams{
+		GitHubID: 2, Login: "user2", Name: "User 2", AvatarURL: "https://example.com/avatar2",
+	})
+	require.NoError(t, err)
+	page, err := st.UpsertPage(ctx, "/worker-mixed", "Worker Mixed")
+	require.NoError(t, err)
+	comment, err := st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: user.ID, BodyMD: "body", BodyHTML: "<p>body</p>",
+	})
+	require.NoError(t, err)
+
+	sender := &notify.MemorySender{FailTo: map[string]error{"failed@x.com": errors.New("failed")}}
+	worker := notify.NewWorker(st, sender, quietLog())
+	now := time.Date(2026, 8, 21, 13, 0, 0, 123456000, time.UTC)
+	worker.Now = func() time.Time { return now }
+	cancelledID := enqueueRaw(t, st, "cancelled@x.com", "cancelled", "text", &comment.ID, now.Add(-time.Second))
+	failedID := enqueueRaw(t, st, "failed@x.com", "failed", "text", nil, now.Add(-time.Second))
+	sentID := enqueueRaw(t, st, "sent@x.com", "sent", "text", nil, now.Add(-time.Second))
+	require.NoError(t, st.SoftDeleteComment(ctx, comment.ID))
+
+	claimed, err := worker.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, claimed)
+	assert.Equal(t, 1, sender.Count())
+
+	cancelled, err := st.GetOutboxEmail(ctx, cancelledID)
+	require.NoError(t, err)
+	failed, err := st.GetOutboxEmail(ctx, failedID)
+	require.NoError(t, err)
+	sent, err := st.GetOutboxEmail(ctx, sentID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", cancelled.Status)
+	assert.Equal(t, "pending", failed.Status)
+	assert.Equal(t, 1, failed.Attempts)
+	assert.Equal(t, "sent", sent.Status)
 }

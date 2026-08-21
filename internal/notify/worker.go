@@ -20,6 +20,8 @@ var Backoff = []time.Duration{
 
 const MaxAttempts = 5
 
+const maxFinalizeReserve = 5 * time.Second
+
 type Worker struct {
 	store  *store.Store
 	sender Sender
@@ -79,7 +81,7 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 						return err
 					}
 					cancelled++
-					w.log.Info("取消已删除评论的邮件", "id", email.ID, "comment_id", *email.CommentID)
+					w.log.Info("取消已删除评论的邮件", "outbox_id", email.ID, "kind", email.Kind)
 					continue
 				}
 			}
@@ -100,7 +102,9 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 			return nil
 		}
 
-		results := w.sender.Send(ctx, messages)
+		sendCtx, cancelSend := contextForSend(ctx)
+		results := w.sender.Send(sendCtx, messages)
+		cancelSend()
 		sent, failed := 0, 0
 		for i, email := range live {
 			sendErr := results[i]
@@ -119,9 +123,9 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 			}
 			failed++
 			if dead {
-				w.log.Error("邮件发送失败，停止重试", "id", email.ID, "to", email.ToEmail, "attempts", attempts, "err", sendErr)
+				w.log.Error("邮件发送失败，停止重试", "outbox_id", email.ID, "kind", email.Kind, "attempts", attempts)
 			} else {
-				w.log.Warn("邮件发送失败，等待重试", "id", email.ID, "to", email.ToEmail, "attempts", attempts, "next_attempt_at", next, "err", sendErr)
+				w.log.Warn("邮件发送失败，等待重试", "outbox_id", email.ID, "kind", email.Kind, "attempts", attempts, "next_attempt_at", next)
 			}
 		}
 		w.log.Debug("邮件批次处理完成", "claimed", claimed, "sent", sent, "failed", failed, "cancelled", cancelled)
@@ -141,7 +145,7 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 			n, err := w.runBatch(ctx)
 			if err != nil {
-				w.log.Warn("邮件批次处理失败", "err", err)
+				w.log.Warn("邮件批次处理失败")
 				break
 			}
 			if n < w.BatchSize {
@@ -162,6 +166,22 @@ func (w *Worker) runBatch(ctx context.Context) (int, error) {
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.BatchTimeout)
 	defer cancel()
 	return w.RunOnce(batchCtx)
+}
+
+func contextForSend(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return context.WithCancel(ctx)
+	}
+	reserve := remaining / 2
+	if reserve > maxFinalizeReserve {
+		reserve = maxFinalizeReserve
+	}
+	return context.WithDeadline(ctx, deadline.Add(-reserve))
 }
 
 func NextAttempt(now time.Time, attempts int) (time.Time, bool) {

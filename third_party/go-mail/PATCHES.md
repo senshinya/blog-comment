@@ -25,3 +25,14 @@ fails, `errors.Join` preserves both errors; the successful QUIT path remains unc
 Removal: when a released upstream version closes both every post-connect setup error path and the
 connection after a failed QUIT while preserving both errors, remove the root `replace`, delete
 this directory, upgrade the requirement, and retain both application EOF tests.
+
+## Patch: interrupt post-connect sends on context cancellation
+
+`client.go` adds `SendWithContext`, a synchronous send API that applies the caller's deadline to
+the active SMTP connection. A context cancellation advances the socket deadline and interrupts
+blocked SMTP reads or writes; it does not move sending into a background goroutine. `smtp/smtp.go`
+exposes the absolute-deadline update used for this interruption. The existing `Send`, per-message
+delivery state, aggregate errors, and connection shutdown behavior are unchanged.
+
+Removal: when a released upstream version supports context cancellation throughout post-connect
+SMTP sends without leaving background delivery work, use that API and remove this patch.

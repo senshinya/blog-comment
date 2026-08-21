@@ -56,7 +56,7 @@ func (s *SMTPSender) Send(ctx context.Context, msgs []Message) []error {
 	for i := range pending {
 		toSend[i] = pending[i].msg
 	}
-	sendErr := client.Send(toSend...)
+	sendErr := client.SendWithContext(ctx, toSend...)
 	for _, item := range pending {
 		if item.msg.IsDelivered() {
 			errs[item.index] = nil
