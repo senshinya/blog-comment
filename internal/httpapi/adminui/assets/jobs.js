@@ -153,7 +153,11 @@ function buildDetail(job) {
   const head = element("div", "job-detail-head");
   head.append(element("div", "", ""), element("span", "badge", labels[job.status] || job.status));
   head.firstElementChild.append(element("p", "eyebrow", `任务 #${job.id}`), element("h2", "", labels[job.kind] || job.kind));
-  head.lastElementChild.dataset.jobStatus = "";
+  const status = head.lastElementChild;
+  status.dataset.jobStatus = "";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.setAttribute("aria-atomic", "true");
   const timeline = element("dl", "facts"); timeline.dataset.jobTimeline = "";
   const progress = element("section", "job-progress"); progress.dataset.jobProgress = "";
   const actions = element("div", "record-actions");
@@ -171,7 +175,8 @@ function updateDetail(job) {
   const status = detail.querySelector("[data-job-status]");
   if (!status) return buildDetail(job);
   status.className = `badge badge-${job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "neutral"}`;
-  status.textContent = labels[job.status] || job.status;
+  const nextStatus = labels[job.status] || job.status;
+  if (status.textContent !== nextStatus) status.textContent = nextStatus;
   const timeline = detail.querySelector("[data-job-timeline]"); clear(timeline);
   for (const [label, value] of [["创建", formatTime(job.created_at)], ["开始", formatTime(job.started_at)], ["结束", formatTime(job.finished_at)]]) { const pair = element("div"); pair.append(element("dt", "", label), element("dd", "mono", value)); timeline.append(pair); }
   const progress = detail.querySelector("[data-job-progress]"); clear(progress);

@@ -80,7 +80,7 @@ async function load({ append = false, reuseApplied = false, preparedFilters = nu
     if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };
     return;
   }
-  if (!append) { cursor = 0; more.hidden = true; }
+  if (!append) { cursor = 0; more.hidden = true; count.textContent = ""; }
   if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
   const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true; list.setAttribute("aria-busy", "true");

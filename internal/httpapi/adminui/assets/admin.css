@@ -44,7 +44,7 @@ button, a { touch-action: manipulation; }
 button, input, select, textarea { font: inherit; }
 
 :focus-visible {
-  outline: 3px solid color-mix(in oklch, var(--focus) 72%, transparent);
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
 

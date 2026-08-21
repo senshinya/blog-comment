@@ -1,7 +1,9 @@
 package adminui
 
 import (
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -283,7 +285,7 @@ func TestAdminListModulesUseAtomicAppliedFilterSnapshots(t *testing.T) {
 			"let appliedFilters = null;",
 			"const reuseFilters = (append || reuseApplied) && appliedFilters;",
 			"const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());",
-			"if (!append) { cursor = 0; more.hidden = true; }",
+			"if (!append) { cursor = 0; more.hidden = true;",
 			"appliedFilters = Object.freeze({ ...filters });",
 		} {
 			assert.Contains(t, script, fragment, name)
@@ -304,6 +306,14 @@ func TestAdminListModulesUseAtomicAppliedFilterSnapshots(t *testing.T) {
 		assert.Contains(t, systemScript, fragment)
 	}
 	assert.NotContains(t, systemScript, "auditCursor = 0; loadAudit()")
+}
+
+func TestAdminNewListQueryClearsStaleResultCount(t *testing.T) {
+	for _, name := range []string{"comments.js", "users.js", "mail.js"} {
+		body, _, ok := Asset(AssetPath(name))
+		require.True(t, ok, name)
+		assert.Contains(t, string(body), `if (!append) { cursor = 0; more.hidden = true; count.textContent = ""; }`, name)
+	}
 }
 
 func TestAdminListModulesQueueLatestNonAppendIntentDuringAppend(t *testing.T) {
@@ -400,4 +410,114 @@ func TestAdminUICSSResponsiveAccessibleAndMotionSafe(t *testing.T) {
 	assert.GreaterOrEqual(t, strings.Count(stylesheet, "--surface-muted:"), 2, "light and dark themes both need a neutral surface step")
 	assert.Contains(t, stylesheet, ".button[disabled] { cursor: not-allowed;")
 	assert.Contains(t, stylesheet, ".button[aria-busy=\"true\"] { cursor: wait;")
+}
+
+func TestAdminGlobalFocusIndicatorMeetsNonTextContrast(t *testing.T) {
+	body, _, ok := Asset(AssetPath("admin.css"))
+	require.True(t, ok)
+	stylesheet := string(body)
+	darkStart := strings.Index(stylesheet, "@media (prefers-color-scheme: dark)")
+	require.Greater(t, darkStart, 0)
+
+	alpha := focusIndicatorAlpha(t, stylesheet)
+	for _, theme := range []struct {
+		name, block string
+	}{
+		{name: "light", block: stylesheet[:darkStart]},
+		{name: "dark", block: stylesheet[darkStart:]},
+	} {
+		focus := cssOKLCHToken(t, theme.block, "focus")
+		for _, background := range []string{"canvas", "surface"} {
+			ratio := contrastRatioWithAlpha(focus, cssOKLCHToken(t, theme.block, background), alpha)
+			assert.GreaterOrEqual(t, ratio, 3.0, "%s focus ring against %s is %.2f:1", theme.name, background, ratio)
+		}
+	}
+}
+
+func TestAdminJobsAnnouncesStatusWithoutReplayingWholeDetail(t *testing.T) {
+	templateBody, err := files.ReadFile("templates/jobs.html")
+	require.NoError(t, err)
+	assert.NotRegexp(t, `data-job-detail[^>]*aria-live`, string(templateBody))
+
+	body, _, ok := Asset(AssetPath("jobs.js"))
+	require.True(t, ok)
+	script := string(body)
+	for _, fragment := range []string{
+		`status.setAttribute("role", "status");`,
+		`status.setAttribute("aria-live", "polite");`,
+		`status.setAttribute("aria-atomic", "true");`,
+		"const nextStatus = labels[job.status] || job.status;",
+		"if (status.textContent !== nextStatus) status.textContent = nextStatus;",
+	} {
+		assert.Contains(t, script, fragment)
+	}
+}
+
+type testColor struct{ red, green, blue float64 }
+
+func cssOKLCHToken(t *testing.T, block, name string) testColor {
+	t.Helper()
+	expression := regexp.MustCompile(`--` + regexp.QuoteMeta(name) + `:\s*oklch\(([0-9.]+)%\s+([0-9.]+)\s+([0-9.]+)`)
+	match := expression.FindStringSubmatch(block)
+	require.Len(t, match, 4, "missing --%s OKLCH token", name)
+	values := make([]float64, 3)
+	for index := range values {
+		value, err := strconv.ParseFloat(match[index+1], 64)
+		require.NoError(t, err)
+		values[index] = value
+	}
+	lightness, chroma, hue := values[0]/100, values[1], values[2]*math.Pi/180
+	a, b := chroma*math.Cos(hue), chroma*math.Sin(hue)
+	l := math.Pow(lightness+0.3963377774*a+0.2158037573*b, 3)
+	m := math.Pow(lightness-0.1055613458*a-0.0638541728*b, 3)
+	s := math.Pow(lightness-0.0894841775*a-1.291485548*b, 3)
+	return testColor{
+		red:   clamp01(4.0767416621*l - 3.3077115913*m + 0.2309699292*s),
+		green: clamp01(-1.2684380046*l + 2.6097574011*m - 0.3413193965*s),
+		blue:  clamp01(-0.0041960863*l - 0.7034186147*m + 1.707614701*s),
+	}
+}
+
+func focusIndicatorAlpha(t *testing.T, stylesheet string) float64 {
+	t.Helper()
+	rule := regexp.MustCompile(`(?s):focus-visible\s*\{([^}]*)\}`).FindStringSubmatch(stylesheet)
+	require.Len(t, rule, 2, "missing global focus-visible rule")
+	require.Contains(t, rule[1], "var(--focus)")
+	mix := regexp.MustCompile(`var\(--focus\)\s+([0-9.]+)%,\s*transparent`).FindStringSubmatch(rule[1])
+	if len(mix) == 0 {
+		return 1
+	}
+	percent, err := strconv.ParseFloat(mix[1], 64)
+	require.NoError(t, err)
+	return percent / 100
+}
+
+func contrastRatioWithAlpha(foreground, background testColor, alpha float64) float64 {
+	composite := func(foreground, background float64) float64 {
+		mixed := linearToSRGB(foreground)*alpha + linearToSRGB(background)*(1-alpha)
+		return sRGBToLinear(mixed)
+	}
+	ring := testColor{
+		red: composite(foreground.red, background.red), green: composite(foreground.green, background.green), blue: composite(foreground.blue, background.blue),
+	}
+	foregroundLuminance, backgroundLuminance := relativeLuminance(ring), relativeLuminance(background)
+	lighter, darker := math.Max(foregroundLuminance, backgroundLuminance), math.Min(foregroundLuminance, backgroundLuminance)
+	return (lighter + 0.05) / (darker + 0.05)
+}
+
+func relativeLuminance(color testColor) float64 {
+	return 0.2126*color.red + 0.7152*color.green + 0.0722*color.blue
+}
+func clamp01(value float64) float64 { return math.Max(0, math.Min(1, value)) }
+func linearToSRGB(value float64) float64 {
+	if value <= 0.0031308 {
+		return 12.92 * value
+	}
+	return 1.055*math.Pow(value, 1/2.4) - 0.055
+}
+func sRGBToLinear(value float64) float64 {
+	if value <= 0.04045 {
+		return value / 12.92
+	}
+	return math.Pow((value+0.055)/1.055, 2.4)
 }
