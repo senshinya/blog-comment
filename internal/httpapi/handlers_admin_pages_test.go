@@ -32,6 +32,8 @@ func TestAdminPage_RendersByViewer(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `id="main-content"`)
 	assert.Contains(t, w.Body.String(), `href="#main-content"`)
 	assert.Contains(t, w.Body.String(), `data-mobile-logout`, "移动导航必须保留退出入口")
+	assert.Regexp(t, `<script src="/admin/assets/common\.[a-f0-9]{12}\.js" type="module"></script>`, w.Body.String())
+	assert.NotRegexp(t, `<script[^>]+defer`, w.Body.String())
 	assert.NotContains(t, w.Body.String(), "<script>")
 	assert.NotContains(t, w.Body.String(), "<style")
 	assert.NotContains(t, w.Body.String(), "<img", "非法头像地址必须回退到首字母")

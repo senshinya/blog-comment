@@ -113,3 +113,21 @@ func TestLogout_AcceptsBothConfiguredExactOrigins(t *testing.T) {
 		assert.Equal(t, http.StatusNoContent, w.Code, origin)
 	}
 }
+
+func TestLogout_RejectsOtherOriginsWithoutDeletingSession(t *testing.T) {
+	e := newTestEnv(t)
+	origins := []string{
+		"",
+		e.cfg.PublicURL + ".evil.test",
+		"https://evil-" + strings.TrimPrefix(e.cfg.PublicURL, "https://"),
+		"https://evil.example",
+	}
+	for i, origin := range origins {
+		_, cookie := e.loginAs(int64(100+i), fmt.Sprintf("logout-reject-%d", i))
+		w := e.doFrom(http.MethodPost, "/auth/logout", nil, origin, cookie)
+		require.Equal(t, http.StatusForbidden, w.Code, origin)
+
+		_, _, err := e.store.GetSession(context.Background(), auth.HashToken(cookie.Value), time.Now())
+		require.NoError(t, err, "拒绝 Origin 不能产生 logout 副作用: %s", origin)
+	}
+}

@@ -1,6 +1,7 @@
 package adminui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,20 @@ func TestSafeAvatarURL(t *testing.T) {
 			assert.Equal(t, tt.want, SafeAvatarURL(tt.raw))
 		})
 	}
+}
+
+func TestAvatarFallbackInitializesBeforeAndAfterImageErrors(t *testing.T) {
+	path := AssetPath("common.js")
+	body, _, ok := Asset(path)
+	assert.True(t, ok)
+	script := string(body)
+
+	assert.Contains(t, script, "function showAvatarFallback(avatar)")
+	assert.Contains(t, script, `document.querySelectorAll("[data-avatar]").forEach`)
+	listener := strings.Index(script, `avatar.addEventListener("error"`)
+	alreadyFailed := strings.Index(script, "avatar.complete && avatar.naturalWidth === 0")
+	assert.GreaterOrEqual(t, listener, 0)
+	assert.Greater(t, alreadyFailed, listener, "必须先监听后检查，避免初始化期间再次丢失 error")
 }
 
 func TestEmbeddedAssetsHaveStableFingerprintPaths(t *testing.T) {

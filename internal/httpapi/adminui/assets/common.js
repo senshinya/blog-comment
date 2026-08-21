@@ -1,13 +1,13 @@
-"use strict";
-
-document.addEventListener("error", (event) => {
-  const avatar = event.target;
-  if (!(avatar instanceof HTMLImageElement) || !avatar.matches("[data-avatar]")) return;
-
+function showAvatarFallback(avatar) {
   const fallback = avatar.parentElement.querySelector("[data-avatar-fallback]");
   avatar.hidden = true;
   if (fallback) fallback.hidden = false;
-}, true);
+}
+
+document.querySelectorAll("[data-avatar]").forEach((avatar) => {
+  avatar.addEventListener("error", () => showAvatarFallback(avatar), { once: true });
+  if (avatar.complete && avatar.naturalWidth === 0) showAvatarFallback(avatar);
+});
 
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-logout]");
