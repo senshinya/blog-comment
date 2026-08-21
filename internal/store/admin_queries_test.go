@@ -108,6 +108,95 @@ func TestAdminCommentQueryTreatsSQLWildcardsAsLiteralCharacters(t *testing.T) {
 	assert.Equal(t, backslash.ID, rows[0].ID)
 }
 
+func TestAdminUserQuerySearchesEmailLoginAndGitHubID(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	alice := adminQueryUser(t, st, 71001, "AliceNeedle", "Alice.One@Example.COM")
+	bob := adminQueryUser(t, st, 72, "bob-needle", "other@example.com")
+	carol := adminQueryUser(t, st, 73, "carol", "prefix-alice.one@example.com")
+
+	for name, tc := range map[string]struct {
+		search string
+		ids    []int64
+	}{
+		"partial email is case insensitive":            {search: "ALICE.ONE@", ids: []int64{carol.ID, alice.ID}},
+		"complete email is exact and case insensitive": {search: "alice.one@example.com", ids: []int64{alice.ID}},
+		"login is case insensitive":                    {search: "NEEDLE", ids: []int64{bob.ID, alice.ID}},
+		"numeric GitHub ID is exact":                   {search: "72", ids: []int64{bob.ID}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{Search: tc.search, Limit: 20})
+			require.NoError(t, err)
+			actual := make([]int64, len(rows))
+			for i := range rows {
+				actual[i] = rows[i].User.ID
+			}
+			assert.Equal(t, tc.ids, actual)
+		})
+	}
+
+	rows, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{Search: "alice.one@example.com", Limit: 20})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].User.Email)
+	assert.Equal(t, "Alice.One@Example.COM", *rows[0].User.Email, "query preserves stored email casing")
+}
+
+func TestAdminUserQueryFiltersPaginatesTreatsWildcardsLiterallyAndCountsAllComments(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	live := adminQueryUser(t, st, 801, `live%_\\needle`, `literal%_\\needle@example.com`)
+	banned := adminQueryUser(t, st, 802, "banned-user", "banned@example.com")
+	_, err := st.BanUser(ctx, banned.ID, "spam")
+	require.NoError(t, err)
+
+	page, err := st.UpsertPage(ctx, "/admin-users", "Admin users")
+	require.NoError(t, err)
+	older := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	newer := older.Add(time.Minute)
+	first, err := st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: live.ID, BodyMD: "one", BodyHTML: "one", CreatedAt: &older,
+	})
+	require.NoError(t, err)
+	second, err := st.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: live.ID, BodyMD: "two", BodyHTML: "two", CreatedAt: &newer,
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.SoftDeleteComment(ctx, second.ID))
+	assert.NotZero(t, first.ID)
+
+	liveRows, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{State: "live", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, liveRows, 1)
+	assert.Equal(t, live.ID, liveRows[0].User.ID)
+	assert.Equal(t, int64(2), liveRows[0].CommentCount, "comment count includes soft-deleted comments")
+	require.NotNil(t, liveRows[0].LastCommentAt)
+	assert.WithinDuration(t, newer, *liveRows[0].LastCommentAt, time.Second, "last comment includes soft-deleted comments")
+
+	bannedRows, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{State: "banned", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, bannedRows, 1)
+	assert.Equal(t, banned.ID, bannedRows[0].User.ID)
+	assert.Zero(t, bannedRows[0].CommentCount)
+	assert.Nil(t, bannedRows[0].LastCommentAt)
+
+	for _, search := range []string{"%", "_", `\\`} {
+		rows, queryErr := st.QueryAdminUsers(ctx, store.AdminUserQuery{Search: search, Limit: 10})
+		require.NoError(t, queryErr)
+		require.Len(t, rows, 1, search)
+		assert.Equal(t, live.ID, rows[0].User.ID)
+	}
+
+	all, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	assert.Equal(t, []int64{banned.ID, live.ID}, []int64{all[0].User.ID, all[1].User.ID})
+	before, err := st.QueryAdminUsers(ctx, store.AdminUserQuery{BeforeID: banned.ID, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	assert.Equal(t, live.ID, before[0].User.ID)
+}
+
 func TestAdminOverviewCounts(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -192,6 +281,15 @@ func overviewUser(t *testing.T, st *store.Store, githubID int64, login string) *
 	t.Helper()
 	u, err := st.UpsertUserFromOAuth(context.Background(), store.UpsertUserParams{
 		GitHubID: githubID, Login: login, Name: login, AvatarURL: "https://avatars.githubusercontent.com/u/1",
+	})
+	require.NoError(t, err)
+	return u
+}
+
+func adminQueryUser(t *testing.T, st *store.Store, githubID int64, login, email string) *store.User {
+	t.Helper()
+	u, err := st.UpsertUserFromOAuth(context.Background(), store.UpsertUserParams{
+		GitHubID: githubID, Login: login, Name: login, AvatarURL: "https://avatars.githubusercontent.com/u/1", Email: &email,
 	})
 	require.NoError(t, err)
 	return u

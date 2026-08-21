@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,4 +117,72 @@ func scanAdminComments(rows pgx.Rows) ([]AdminCommentRow, error) {
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// AdminUserQuery 是站长用户列表的有界筛选条件。
+type AdminUserQuery struct {
+	Search, State string
+	BeforeID      int64
+	Limit         int
+}
+
+// AdminUserRow 包含用户资料及其全部评论（含软删除）的聚合统计。
+type AdminUserRow struct {
+	User          User
+	CommentCount  int64
+	LastCommentAt *time.Time
+}
+
+// QueryAdminUsers 按用户 ID 倒序查询。完整邮箱精确匹配；其他文本部分匹配；
+// 可解析的正整数只精确匹配 GitHub numeric ID。评论统计包含软删除记录。
+func (s *Store) QueryAdminUsers(ctx context.Context, q AdminUserQuery) ([]AdminUserRow, error) {
+	search := strings.ToLower(q.Search)
+	pattern := "%" + escapeLike(search) + "%"
+	githubID, numeric := parsedPositiveInt64(search)
+	exactEmail := completeEmail(search)
+	rows, err := s.db.Query(ctx, `
+		SELECT `+userCols("u")+`, count(c.id), max(c.created_at)
+		FROM users u
+		LEFT JOIN comments c ON c.user_id = u.id
+		WHERE ($1 = ''
+		       OR ($2 AND u.github_id = $3)
+		       OR (NOT $2 AND $4 AND lower(u.email) = $1)
+		       OR (NOT $2 AND NOT $4 AND (
+		           lower(u.email) LIKE $5 ESCAPE '\'
+		           OR lower(u.login) LIKE $5 ESCAPE '\'
+		       )))
+		  AND ($6 = '' OR ($6 = 'live' AND u.banned_at IS NULL) OR ($6 = 'banned' AND u.banned_at IS NOT NULL))
+		  AND ($7 = 0 OR u.id < $7)
+		GROUP BY u.id
+		ORDER BY u.id DESC
+		LIMIT $8`, search, numeric, githubID, exactEmail, pattern, q.State, q.BeforeID, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AdminUserRow
+	for rows.Next() {
+		var row AdminUserRow
+		dests := append(row.User.scanDests(), &row.CommentCount, &row.LastCommentAt)
+		if err := rows.Scan(dests...); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// LockAdminUserForUpdate serializes state transitions for strict ban/unban conflicts.
+func (s *Store) LockAdminUserForUpdate(ctx context.Context, userID int64) (*User, error) {
+	return scanUser(s.db.QueryRow(ctx, `SELECT `+userCols("u")+` FROM users u WHERE u.id = $1 FOR UPDATE`, userID))
+}
+
+func parsedPositiveInt64(value string) (int64, bool) {
+	id, err := strconv.ParseInt(value, 10, 64)
+	return id, err == nil && id > 0
+}
+
+func completeEmail(value string) bool {
+	address, err := mail.ParseAddress(value)
+	return err == nil && address.Name == "" && strings.EqualFold(address.Address, value)
 }

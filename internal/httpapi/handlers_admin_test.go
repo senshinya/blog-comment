@@ -3,7 +3,6 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,7 +34,7 @@ func TestAdminBanFlow(t *testing.T) {
 	assert.NotNil(t, body["banned_at"])
 	assert.Equal(t, "刷屏", body["ban_reason"])
 	_, hasEmail := body["email"]
-	assert.False(t, hasEmail, "管理接口不返回邮箱")
+	assert.True(t, hasEmail, "owner 管理接口返回完整邮箱字段")
 
 	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/p", "body_md": "again"}, aliceCk)
 	assert.Equal(t, 403, w.Code)
@@ -49,7 +48,8 @@ func TestAdminBanFlow(t *testing.T) {
 	list := decodeJSON[map[string][]map[string]any](t, w)["users"]
 	require.Len(t, list, 1)
 	assert.Equal(t, "alice", list[0]["login"])
-	assert.False(t, strings.Contains(w.Body.String(), `"email"`))
+	_, hasEmail = list[0]["email"]
+	assert.True(t, hasEmail)
 
 	// 解封
 	w = e.do(http.MethodDelete, banPath, nil, ownerCk)
