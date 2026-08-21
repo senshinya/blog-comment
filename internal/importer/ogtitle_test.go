@@ -134,6 +134,27 @@ func TestFetchOGTitleAcceptsEarlyTitleWhenCutoffSplitsLaterUTF8(t *testing.T) {
 	assert.True(t, body.closed.Load())
 }
 
+func TestFetchOGTitleEnforces200UnicodeCharacterLimit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("accepts 200 runes after entity decode and trim", func(t *testing.T) {
+		t.Parallel()
+		want := strings.Repeat("界", 200)
+		content := " " + strings.Repeat("界", 199) + "&#x754C; "
+		client := clientReturning(http.StatusOK, []byte(`<meta property="og:title" content="`+content+`">`))
+
+		assert.Equal(t, want, importer.FetchOGTitle(context.Background(), client, "https://example.test/title-200"))
+	})
+
+	t.Run("rejects 201 runes instead of truncating", func(t *testing.T) {
+		t.Parallel()
+		content := strings.Repeat("界", 200) + "&#x754C;"
+		client := clientReturning(http.StatusOK, []byte(`<meta property="og:title" content="`+content+`">`))
+
+		assert.Empty(t, importer.FetchOGTitle(context.Background(), client, "https://example.test/title-201"))
+	})
+}
+
 func TestFetchOGTitleFailureModes(t *testing.T) {
 	t.Parallel()
 

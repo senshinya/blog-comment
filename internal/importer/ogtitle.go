@@ -11,7 +11,10 @@ import (
 	"unicode/utf8"
 )
 
-const ogTitleMaxBytes = 256 << 10
+const (
+	ogTitleMaxBytes = 256 << 10
+	ogTitleMaxRunes = 200
+)
 
 // FetchOGTitle 抓取页面的 og:title；网络错误、非 200、没找到都返回空串（调用方留空标题）。
 func FetchOGTitle(ctx context.Context, client *http.Client, pageURL string) string {
@@ -45,7 +48,7 @@ func FetchOGTitle(ctx context.Context, client *http.Client, pageURL string) stri
 		return ""
 	}
 	title = strings.TrimSpace(html.UnescapeString(title))
-	if !validOGTitle(title) {
+	if !validOGTitle(title) || utf8.RuneCountInString(title) > ogTitleMaxRunes {
 		return ""
 	}
 	return title
