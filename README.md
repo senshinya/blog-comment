@@ -2,7 +2,7 @@
 
 自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁、邮件通知与 giscus 一次性导入均已实现。
 
-设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`
+设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`、`docs/superpowers/specs/2026-08-21-admin-control-panel-design.md`
 
 ## 本地开发
 
@@ -27,7 +27,7 @@ export COOKIE_SECURE=false ENV=development
 go run ./cmd/blog-comment serve
 ```
 
-打开 http://localhost:8080/dev 手工验收。
+打开 http://localhost:8080/dev 手工验收评论功能，或打开 http://localhost:8080/admin 以站长身份验收控制面板。
 
 也可以用 compose 直接起完整服务（构建镜像并加 `postgres`、`mailpit` 依赖）：
 
@@ -59,10 +59,53 @@ docker compose --profile app up -d --build
 | `AUTO_MIGRATE` | 否，默认 `true` | 启动时是否自动执行 migration |
 | `LOG_LEVEL` | 否，默认 `info` | `debug`/`info`/`warn`/`error` |
 | `TRUSTED_PROXIES` | 否，默认 `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 反向代理 IP/CIDR 列表，逗号分隔；非法条目会导致启动失败，详见「部署」 |
-| `GITHUB_TOKEN` | 导入时必填 | GitHub token，仅由 `import-giscus` 读取；所需权限见「导入 giscus 历史数据」 |
+| `GITHUB_TOKEN` | `serve` 可选，`import-giscus` 必填 | GitHub token；服务未配置时仍可启动，但控制面板导入不可用；所需权限见「导入 giscus 历史数据」 |
 | `GITHUB_GRAPHQL_URL` | 否，默认 `https://api.github.com/graphql` | `import-giscus` 的 GraphQL 端点；主要供测试/本地开发覆盖，生产应保持 HTTPS，只有 localhost 或回环 IP 允许 HTTP |
 
 配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。
+
+## 站长控制面板
+
+控制面板与评论 API 同进程、同域部署，生产入口是 `${PUBLIC_URL}/admin`。页面使用 GitHub OAuth 登录，但只有 GitHub 数字 ID 严格等于 `OWNER_GITHUB_ID` 的用户才会得到站长 session。普通用户不能访问管理页或任何管理数据；其普通评论登录不会因此被注销。授权在每个请求上重新检查，不以 GitHub login 字符串作为站长身份。
+
+### GitHub OAuth App 与 Origin
+
+部署时在 GitHub OAuth App 中设置：
+
+- Homepage URL：`PUBLIC_URL` 对应的对外 origin。
+- Authorization callback URL：`${PUBLIC_URL}/auth/github/callback`。评论登录和控制面板共用这一个 callback。
+- 把 GitHub 生成的 Client ID 和 Client Secret 通过 `GITHUB_CLIENT_ID` 与 `GITHUB_CLIENT_SECRET` 注入运行环境，不写入镜像、配置仓库或文档。
+
+`PUBLIC_URL` 是评论服务及 `/admin` 的浏览器对外 origin，也用于 OAuth callback 和控制面板请求的 Origin 校验。`SITE_ORIGIN` 是嵌入评论的博客 origin，用于博客 API、`return_to` 与可选的导入页面标题抓取。两者可以相同，也可以分开；都必须是不含 path、query 或 fragment 的精确 `http(s)://host` origin。管理端 POST/写操作只接受这两个已配置 Origin 之一的 JSON 请求，不接受通配或缺失 Origin。
+
+### 管理数据与隐私边界
+
+- 用户和邮件页面允许站长按完整或部分邮箱搜索，并直接显示完整邮箱，不脱敏。这是 owner-only 排障能力，不提供全量导出。搜索使用 POST JSON，搜索词不进入 URL、访问日志或管理审计。
+- GitHub 头像只从精确的 `https://avatars.githubusercontent.com` 加载，请求使用 `referrerpolicy="no-referrer"`；非法 URL 或加载失败时回退到 login 首字母。
+- 评论可按状态、页面和时间筛选，且可查看父评论上下文。删除是软删除，并取消该评论未投递的 `pending`/`dead` 通知；恢复只恢复评论，不恢复、创建或补发历史通知邮件。
+- 邮件页不返回正文或原始 SMTP 错误。`pending` 可取消，`dead` 可重置后重试，`sent` 和 `cancelled` 不可强制重发。邮件 outbox 是 at-least-once 交付：如果 SMTP 已接受邮件，但状态提交结果不可确认，后续重试可能造成重复投递。
+
+管理 HTML 返回 `Cache-Control: no-store`、CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和禁止嵌入的响应头。除受限的 GitHub 头像外，页面不加载第三方脚本、样式、字体或 CDN 资源。
+
+### 持久化维护任务
+
+数据库在全局范围最多保留一个维护任务为 `queued` 或 `running`；giscus 导入和 rerender 共用这个限制。runner 使用 PostgreSQL session advisory lock 保证只有一个实例执行任务，未取得锁的实例保持被动。取得锁后，启动恢复会把上次进程遗留的 `running` 标记为 `interrupted`。失败、取消或中断任务的重试会新建记录，并用 `retry_of` 指向旧任务，不覆盖原记录。
+
+**giscus 导入：** 正式任务必须找到同一站长在过去 30 分钟内成功完成的 dry-run，且规范化后的 `owner/repo` 和有序去重 category 参数完全一致。正式导入按 Discussion 分事务提交；失败或取消时，已完成的 Discussion 保留，当前 Discussion 回滚。重试依赖导入器的幂等约束。`GITHUB_TOKEN` 只由服务端环境读取，不出现在浏览器、job 参数、数据库或日志中。对 `serve` 它是可选的：未配置时服务仍启动，但新建或重试导入任务不可用。
+
+**rerender：** 执行时会对 `comments` 取 `SHARE ROW EXCLUSIVE` 表锁，并在一个数据库事务中扫描与更新全部评论。执行错误或取消会全部回滚，因此应在维护窗口运行，并预期期间的评论写请求可能等待或超时。失败、取消或中断后可按原参数重试。如果连接在 `COMMIT` 前后中断，提交结果可能无法确认；rerender 是幂等的，可安全重跑。
+
+### 系统页与连通检查
+
+系统页只显示 version、启动时间、uptime、`SITE_ORIGIN`、`PUBLIC_URL`、敏感配置的布尔「已配置/未配置」和最近检查状态，不显示密钥、token、数据库 DSN、SMTP host/用户名/密码/发件人，session secret 或原始上游错误/响应体。每次数据库、SMTP 或 GitHub 检查都有独立 3 秒超时；SMTP 检查只连接、认证和 `NOOP`，不发信。检查结果只保存在当前进程内，重启后可能为空。
+
+### 常见运维故障
+
+- `/admin` 返回 403：确认当前 GitHub 账号的数字 ID 与 `OWNER_GITHUB_ID` 一致，且 OAuth App callback 与 `PUBLIC_URL` 一致。不要用可变的 login 名替代数字 ID。
+- 导入显示不可用：检查服务进程是否配置 `GITHUB_TOKEN`、token 权限与 `GITHUB_GRAPHQL_URL`；修正后重启服务。未配 token 不影响评论、邮件或其他管理页。
+- 创建任务冲突：先检查已有的 `queued`/`running` 任务。进程崩溃后，runner 取得 advisory lock 会把遗留任务标为 `interrupted`，站长可从该终态创建重试。
+- SMTP 检查失败：检查网络、端口、TLS 策略和认证；健康检查不会产生测试邮件。投递状态不确定时，先查收件端再手工重试 dead 记录。
+- rerender 期间评论写入变慢：这是表锁的预期影响；不要通过杀掉数据库连接强制「完成」。可在面板请求取消，等待整个事务回滚，并在维护窗口重试。
 
 ## 邮件通知
 
@@ -116,7 +159,7 @@ blog-comment import-giscus \
   --category Memos
 ```
 
-不要把真实 token 直接写进命令行或 shell 历史；上例用隐藏输入，部署环境应交给 secret manager 注入。GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会检查 commit 历史来补全用户邮箱，还需 `Contents: read`。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions) 和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
+不要把真实 token 直接写进命令行或 shell 历史；上例用隐藏输入，部署环境应交给 secret manager 注入。GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会在用户公开邮箱缺失时检查其最近自有非 fork 仓库的 commit 历史来补全邮箱，需要对允许查询的仓库授予 `Contents: read`。这个跨仓库 commit 邮箱回退会处理个人数据：不要为了补全邮箱而扩大 token 的仓库范围；无法访问的跨仓库邮箱会保持未解析，不阻断导入，可在正式导入汇总中检查数量。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions) 和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
 
 可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时，新建页面的标题为空，且空标题不会覆盖数据库中已有标题。命令会逐条打印 Discussion 编号、标题与映射结果，私有标题敏感时不要共享完整输出。
 
@@ -154,6 +197,26 @@ docker run -d --name blog-comment -p 8080:8080 --env-file .env ghcr.io/senshinya
 ```
 
 环境变量见上表。`AUTO_MIGRATE=true`（默认）时启动即执行 migration，无需单独跑 `migrate` 子命令。健康检查 `GET /healthz`，响应体带当前版本号。
+
+### 备份与升级
+
+升级前对 PostgreSQL 做完整备份，并把备份按含邮箱的敏感数据保护：
+
+```bash
+pg_dump --format=custom --file=blog-comment-before-admin.dump "$DATABASE_URL"
+```
+
+控制面板 schema 由 `migrations/00003_admin_control_panel.sql` 创建。使用默认 `AUTO_MIGRATE=true` 时，新版 `serve` 在开始接受请求前自动执行所有尚未运行的 migration。如果生产环境设为 `AUTO_MIGRATE=false`，先用新版二进制执行以下命令，确认成功后再切换 `serve`：
+
+```bash
+DATABASE_URL="postgres://..." blog-comment migrate
+```
+
+不要在未完成 migration v3 时启用控制面板流量。回滚应使用已演练的 `pg_restore`/平台快照流程恢复数据库与对应版本应用，不应只替换二进制却保留未确认兼容的 schema。
+
+### 本地无 Docker 的限制
+
+本机没有 Docker 时，可按「本地开发」的 Homebrew 步骤运行 PostgreSQL；邮件单元/集成测试使用内置假 SMTP 服务器，不需要 Mailpit。Mailpit 联调需在有 Docker 的开发环境执行 `docker compose up -d mailpit`；现有 compose 会把 SMTP `1025` 和 Web UI `8025` 端口绑定到本机，仅供开发使用，不要作为生产 SMTP 部署。
 
 ### 反向代理与 `TRUSTED_PROXIES`
 

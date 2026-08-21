@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,4 +37,26 @@ func TestRun_Help(t *testing.T) {
 	assert.Contains(t, out.String(), "用法")
 	assert.Contains(t, out.String(), "import-giscus")
 	assert.Contains(t, out.String(), "rerender")
+}
+
+func TestREADME_AdminControlPanel(t *testing.T) {
+	body, err := os.ReadFile("../../README.md")
+	require.NoError(t, err)
+
+	for _, phrase := range []string{
+		"/admin",
+		"OWNER_GITHUB_ID",
+		"GITHUB_TOKEN",
+		"GitHub OAuth",
+		"完整邮箱",
+		"30 分钟",
+		"一个维护任务",
+		"Discussion",
+		"全部回滚",
+		"不显示密钥",
+	} {
+		t.Run(phrase, func(t *testing.T) {
+			assert.Contains(t, string(body), phrase)
+		})
+	}
 }
