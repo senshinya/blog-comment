@@ -13,7 +13,7 @@ func TestDevPage_OnlyInDevelopment(t *testing.T) {
 	assert.Equal(t, 404, w.Code, "生产模式不挂载")
 
 	e.cfg.Env = "development"
-	e.router = NewRouter(Deps{Cfg: e.cfg, Store: e.store, Sessions: e.sessions, GitHub: e.github, Comments: e.comments, Log: e.log, Version: "test"})
+	e.router = NewRouter(Deps{Cfg: e.cfg, Store: e.store, Sessions: e.sessions, GitHub: e.github, Comments: e.comments, Admin: e.admin, Log: e.log, Version: "test"})
 	w = e.do(http.MethodGet, "/dev", nil)
 	assert.Equal(t, 200, w.Code)
 	assert.Contains(t, w.Header().Get("Content-Type"), "text/html")

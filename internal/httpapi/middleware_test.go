@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,67 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRequestIDAcceptsOnlySafeOpaqueASCII(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	generatedPattern := regexp.MustCompile(`^[0-9a-f]{16}$`)
+	tests := []struct {
+		name, incoming string
+		preserved      bool
+	}{
+		{name: "letters digits punctuation", incoming: "AbC-123._:trace", preserved: true},
+		{name: "maximum length", incoming: strings.Repeat("a", 64), preserved: true},
+		{name: "empty"},
+		{name: "too long", incoming: strings.Repeat("a", 65)},
+		{name: "email", incoming: "owner@example.com"},
+		{name: "space", incoming: "private search"},
+		{name: "control", incoming: "private\x01search"},
+		{name: "unicode", incoming: "请求-123"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var observed string
+			r := gin.New()
+			r.Use(RequestID())
+			r.GET("/", func(c *gin.Context) {
+				observed = requestID(c)
+				c.Status(http.StatusNoContent)
+			})
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.incoming != "" {
+				req.Header.Set("X-Request-ID", tt.incoming)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			responseID := w.Header().Get("X-Request-ID")
+			assert.Equal(t, observed, responseID)
+			if tt.preserved {
+				assert.Equal(t, tt.incoming, responseID)
+				return
+			}
+			assert.NotEqual(t, tt.incoming, responseID)
+			assert.True(t, generatedPattern.MatchString(responseID), "generated ID %q", responseID)
+		})
+	}
+}
+
+func TestRequestLoggerNeverRecordsRejectedRequestID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const unsafeID = "owner@example.com"
+	var output bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&output, nil))
+	r := gin.New()
+	r.Use(RequestID(), Logger(log))
+	r.GET("/", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Request-ID", unsafeID)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	assert.NotContains(t, output.String(), unsafeID)
+	assert.Contains(t, output.String(), "request_id="+w.Header().Get("X-Request-ID"))
+}
 
 func TestTimeout_DeadlineReachesHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
