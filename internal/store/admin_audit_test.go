@@ -77,6 +77,45 @@ func TestAdminAudit_RejectsOversizedMetadataRequestIDAndInvalidEnums(t *testing.
 	assert.Error(t, s.InsertAdminAudit(ctx, invalidOutcome))
 }
 
+func TestAdminAudit_QueryUsesCreatedAtCursorOrderAcrossTransactions(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	releaseA, doneA := holdTimestampedInsert(t, s, func(tx *store.Store) (int64, error) {
+		return insertAdminAuditForOrder(ctx, tx, owner.ID, "audit-a")
+	})
+	bID, err := insertAdminAuditInTransaction(ctx, s, owner.ID, "audit-b")
+	require.NoError(t, err)
+	close(releaseA)
+	a := <-doneA
+	require.NoError(t, a.err)
+	assert.Greater(t, a.id, bID, "A 在 B 提交后插入，应获得更大的 ID")
+
+	all, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	assert.Equal(t, []int64{bID, a.id}, []int64{all[0].ID, all[1].ID})
+	assert.True(t, all[0].CreatedAt.After(all[1].CreatedAt), "B 应有较新的 created_at")
+
+	firstPage, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, firstPage, 1)
+	secondPage, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{BeforeID: firstPage[0].ID, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, secondPage, 1)
+	assert.Equal(t, []int64{bID, a.id}, []int64{firstPage[0].ID, secondPage[0].ID})
+
+	filtered, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{BeforeID: bID, Limit: 1, Action: "audit-a"})
+	require.NoError(t, err)
+	require.Len(t, filtered, 1, "cursor lookup must not apply result filters")
+	assert.Equal(t, a.id, filtered[0].ID)
+
+	absent, err := s.QueryAdminAudit(ctx, store.AdminAuditQuery{BeforeID: 9999, Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, absent)
+}
+
 func TestAdminAudit_InsertNilMetadataRoundTripsAsEmptyObject(t *testing.T) {
 	s := storetest.Open(t)
 	ctx := context.Background()
@@ -90,4 +129,23 @@ func TestAdminAudit_InsertNilMetadataRoundTripsAsEmptyObject(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, audits, 1)
 	assert.Equal(t, map[string]any{}, audits[0].Metadata)
+}
+
+func insertAdminAuditInTransaction(ctx context.Context, s *store.Store, actorID int64, action string) (int64, error) {
+	var id int64
+	err := s.Tx(ctx, func(tx *store.Store) error {
+		var err error
+		id, err = insertAdminAuditForOrder(ctx, tx, actorID, action)
+		return err
+	})
+	return id, err
+}
+
+func insertAdminAuditForOrder(ctx context.Context, s *store.Store, actorID int64, action string) (int64, error) {
+	var id int64
+	err := s.QueryRow(ctx, `
+		INSERT INTO admin_audit_logs (actor_user_id, action, resource_type, outcome, request_id)
+		VALUES ($1, $2, 'system', 'succeeded', $2)
+		RETURNING id`, actorID, action).Scan(&id)
+	return id, err
 }

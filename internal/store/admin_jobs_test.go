@@ -369,6 +369,45 @@ func TestAdminJob_ListFiltersOrdersAndPaginates(t *testing.T) {
 	assert.Equal(t, second.ID, jobs[0].ID)
 }
 
+func TestAdminJob_ListUsesCreatedAtCursorOrderAcrossTransactions(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	owner := mkUser(t, s, 1)
+
+	releaseA, doneA := holdTimestampedInsert(t, s, func(tx *store.Store) (int64, error) {
+		return insertAdminJobForOrder(ctx, tx, "rerender", owner.ID)
+	})
+	bID, err := insertAdminJobInTransaction(ctx, s, "import_giscus", owner.ID)
+	require.NoError(t, err)
+	close(releaseA)
+	a := <-doneA
+	require.NoError(t, a.err)
+	assert.Greater(t, a.id, bID, "A 在 B 提交后插入，应获得更大的 ID")
+
+	all, err := s.ListAdminJobs(ctx, 0, 10, "", "")
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	assert.Equal(t, []int64{bID, a.id}, []int64{all[0].ID, all[1].ID})
+	assert.True(t, all[0].CreatedAt.After(all[1].CreatedAt), "B 应有较新的 created_at")
+
+	firstPage, err := s.ListAdminJobs(ctx, 0, 1, "", "")
+	require.NoError(t, err)
+	require.Len(t, firstPage, 1)
+	secondPage, err := s.ListAdminJobs(ctx, firstPage[0].ID, 1, "", "")
+	require.NoError(t, err)
+	require.Len(t, secondPage, 1)
+	assert.Equal(t, []int64{bID, a.id}, []int64{firstPage[0].ID, secondPage[0].ID})
+
+	filtered, err := s.ListAdminJobs(ctx, bID, 1, "rerender", "succeeded")
+	require.NoError(t, err)
+	require.Len(t, filtered, 1, "cursor lookup must not apply result filters")
+	assert.Equal(t, a.id, filtered[0].ID)
+
+	absent, err := s.ListAdminJobs(ctx, 9999, 10, "", "")
+	require.NoError(t, err)
+	assert.Empty(t, absent)
+}
+
 func TestAdminJob_OversizedJSONIsRejectedByConstraints(t *testing.T) {
 	s := storetest.Open(t)
 	ctx := context.Background()
@@ -384,4 +423,52 @@ func TestAdminJob_OversizedJSONIsRejectedByConstraints(t *testing.T) {
 	tooBigJSON := map[string]any{"x": string(make([]byte, 65_537))}
 	assert.Error(t, s.UpdateAdminJobProgress(ctx, job.ID, tooBigJSON))
 	assert.Error(t, s.FinishAdminJob(ctx, job.ID, store.FinishAdminJobParams{Status: "succeeded", Result: tooBigJSON}))
+}
+
+type heldInsertResult struct {
+	id  int64
+	err error
+}
+
+func holdTimestampedInsert(t *testing.T, s *store.Store, insert func(*store.Store) (int64, error)) (chan<- struct{}, <-chan heldInsertResult) {
+	t.Helper()
+	ready := make(chan error, 1)
+	release := make(chan struct{})
+	done := make(chan heldInsertResult, 1)
+	go func() {
+		var id int64
+		err := s.Tx(context.Background(), func(tx *store.Store) error {
+			var timestamp time.Time
+			if err := tx.QueryRow(context.Background(), `SELECT now()`).Scan(&timestamp); err != nil {
+				return err
+			}
+			ready <- nil
+			<-release
+			var err error
+			id, err = insert(tx)
+			return err
+		})
+		done <- heldInsertResult{id: id, err: err}
+	}()
+	require.NoError(t, <-ready)
+	return release, done
+}
+
+func insertAdminJobInTransaction(ctx context.Context, s *store.Store, kind string, requestedBy int64) (int64, error) {
+	var id int64
+	err := s.Tx(ctx, func(tx *store.Store) error {
+		var err error
+		id, err = insertAdminJobForOrder(ctx, tx, kind, requestedBy)
+		return err
+	})
+	return id, err
+}
+
+func insertAdminJobForOrder(ctx context.Context, s *store.Store, kind string, requestedBy int64) (int64, error) {
+	var id int64
+	err := s.QueryRow(ctx, `
+		INSERT INTO admin_jobs (kind, status, requested_by)
+		VALUES ($1, 'succeeded', $2)
+		RETURNING id`, kind, requestedBy).Scan(&id)
+	return id, err
 }
