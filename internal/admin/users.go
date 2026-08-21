@@ -115,7 +115,7 @@ func (s *Service) BanUser(
 	}
 	var result UserEntry
 	err := s.Store.Tx(ctx, func(tx *store.Store) error {
-		current, err := tx.LockAdminUserForUpdate(ctx, userID)
+		current, err := tx.LockUserForUpdate(ctx, userID)
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func (s *Service) UnbanUser(ctx context.Context, actor Actor, userID int64, requ
 	}
 	var result UserEntry
 	err := s.Store.Tx(ctx, func(tx *store.Store) error {
-		current, err := tx.LockAdminUserForUpdate(ctx, userID)
+		current, err := tx.LockUserForUpdate(ctx, userID)
 		if err != nil {
 			return err
 		}

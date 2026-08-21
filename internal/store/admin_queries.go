@@ -172,8 +172,8 @@ func (s *Store) QueryAdminUsers(ctx context.Context, q AdminUserQuery) ([]AdminU
 	return out, rows.Err()
 }
 
-// LockAdminUserForUpdate serializes state transitions for strict ban/unban conflicts.
-func (s *Store) LockAdminUserForUpdate(ctx context.Context, userID int64) (*User, error) {
+// LockUserForUpdate serializes operations that must observe a user's current ban state.
+func (s *Store) LockUserForUpdate(ctx context.Context, userID int64) (*User, error) {
 	return scanUser(s.db.QueryRow(ctx, `SELECT `+userCols("u")+` FROM users u WHERE u.id = $1 FOR UPDATE`, userID))
 }
 

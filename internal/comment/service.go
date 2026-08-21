@@ -116,7 +116,15 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	}
 
 	var created *store.Comment
+	var author *store.User
 	err = s.store.Tx(ctx, func(tx *store.Store) error {
+		author, err = tx.LockUserForUpdate(ctx, v.User.ID)
+		if err != nil {
+			return err
+		}
+		if author.Banned() {
+			return apperr.ErrBanned
+		}
 		page, err := tx.UpsertPage(ctx, key, title)
 		if err != nil {
 			return err
@@ -147,7 +155,7 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 		if err != nil {
 			return err
 		}
-		return s.notifier.CommentCreated(ctx, tx, CreatedEvent{Comment: created, Parent: parent, Page: page, Author: v.User})
+		return s.notifier.CommentCreated(ctx, tx, CreatedEvent{Comment: created, Parent: parent, Page: page, Author: author})
 	})
 	if err != nil {
 		return nil, err
@@ -155,7 +163,7 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	if waker, ok := s.notifier.(Waker); ok {
 		waker.Wake()
 	}
-	return s.view(store.CommentWithUser{Comment: *created, Author: *v.User}, v, nil, nil), nil
+	return s.view(store.CommentWithUser{Comment: *created, Author: *author}, v, nil, nil), nil
 }
 
 // Edit 编辑自己的评论；博主也不能改别人的。

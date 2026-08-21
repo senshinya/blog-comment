@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/admin"
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
@@ -261,6 +264,214 @@ func TestCreate_WakesNotifierOnlyAfterCommit(t *testing.T) {
 	cnt, err := st.CountPageComments(ctx, 1)
 	require.NoError(t, err)
 	assert.Equal(t, 1, cnt, "失败的创建已回滚")
+}
+
+type txOutboxNotifier struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (n *txOutboxNotifier) CommentCreated(ctx context.Context, tx *store.Store, ev comment.CreatedEvent) error {
+	_, err := tx.EnqueueEmail(ctx, store.EnqueueEmailParams{
+		ToEmail: "moderation@example.com", Subject: "created", BodyText: "created", BodyHTML: "<p>created</p>",
+		Kind: "reply", CommentID: &ev.Comment.ID, NextAttemptAt: time.Now(),
+	})
+	if err != nil || n.entered == nil {
+		return err
+	}
+	close(n.entered)
+	select {
+	case <-n.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type createResult struct {
+	view *comment.CommentView
+	err  error
+}
+
+func TestCreateWaitsForBanAndRejectsStaleViewer(t *testing.T) {
+	base := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	blockerStore := openCommentServiceStore(t, ctx, "comment_create_ban_blocker")
+	banStore := openCommentServiceStore(t, ctx, "comment_create_ban_mutation")
+	createStore := openCommentServiceStore(t, ctx, "comment_create_ban_late_create")
+	owner := mkUser(t, base, ownerGitHubID)
+	target := mkUser(t, base, 5101)
+	staleViewer := viewer(target)
+	page, err := base.UpsertPage(ctx, "/ban-seed", "Ban seed")
+	require.NoError(t, err)
+	old := time.Now().Add(-2 * time.Hour)
+	seed, err := base.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: target.ID, BodyMD: "seed", BodyHTML: "<p>seed</p>", CreatedAt: &old,
+	})
+	require.NoError(t, err)
+
+	seedLocked := make(chan struct{})
+	releaseSeed := make(chan struct{})
+	blockerDone := make(chan error, 1)
+	go func() {
+		blockerDone <- blockerStore.Tx(ctx, func(tx *store.Store) error {
+			var id int64
+			if lockErr := tx.QueryRow(ctx, `SELECT id FROM comments WHERE id = $1 FOR UPDATE`, seed.ID).Scan(&id); lockErr != nil {
+				return lockErr
+			}
+			close(seedLocked)
+			select {
+			case <-releaseSeed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-seedLocked:
+	case <-ctx.Done():
+		t.Fatal("seed comment lock was not acquired")
+	}
+
+	banDone := make(chan error, 1)
+	go func() {
+		_, banErr := (&admin.Service{Store: banStore}).BanUser(
+			ctx, admin.Actor{UserID: owner.ID, Owner: true}, target.ID, "spam", true, "ban-before-create",
+		)
+		banDone <- banErr
+	}()
+	waitForCommentServiceLock(t, ctx, base, "comment_create_ban_mutation")
+
+	createSvc := comment.NewService(createStore, &txOutboxNotifier{}, ownerGitHubID)
+	createDone := make(chan createResult, 1)
+	go func() {
+		view, createErr := createSvc.Create(ctx, staleViewer, comment.CreateParams{Key: "/ban-late", BodyMD: "late"})
+		createDone <- createResult{view: view, err: createErr}
+	}()
+	var earlyCreate *createResult
+	require.Eventually(t, func() bool {
+		select {
+		case result := <-createDone:
+			earlyCreate = &result
+			return true
+		default:
+			return commentServiceApplicationWaiting(ctx, base, "comment_create_ban_late_create")
+		}
+	}, 2*time.Second, 10*time.Millisecond, "late create neither completed nor waited on the user lock")
+
+	close(releaseSeed)
+	require.NoError(t, <-blockerDone)
+	require.NoError(t, <-banDone)
+	result := createResult{}
+	if earlyCreate != nil {
+		result = *earlyCreate
+	} else {
+		result = <-createDone
+	}
+	assert.Nil(t, result.view)
+	assert.ErrorIs(t, result.err, apperr.ErrBanned)
+	assertNoLiveUserCommentsOrOutbox(t, ctx, base, target.ID)
+}
+
+func TestBanWaitsForCreateThenDeletesNewComment(t *testing.T) {
+	base := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	createStore := openCommentServiceStore(t, ctx, "comment_create_first")
+	banStore := openCommentServiceStore(t, ctx, "comment_ban_after_create")
+	owner := mkUser(t, base, ownerGitHubID)
+	target := mkUser(t, base, 5201)
+	notifier := &txOutboxNotifier{entered: make(chan struct{}), release: make(chan struct{})}
+	createSvc := comment.NewService(createStore, notifier, ownerGitHubID)
+	createDone := make(chan createResult, 1)
+	go func() {
+		view, createErr := createSvc.Create(ctx, viewer(target), comment.CreateParams{Key: "/create-first", BodyMD: "new"})
+		createDone <- createResult{view: view, err: createErr}
+	}()
+	select {
+	case <-notifier.entered:
+	case <-ctx.Done():
+		t.Fatal("create did not reach its transaction barrier")
+	}
+
+	banDone := make(chan error, 1)
+	go func() {
+		_, banErr := (&admin.Service{Store: banStore}).BanUser(
+			ctx, admin.Actor{UserID: owner.ID, Owner: true}, target.ID, "spam", true, "ban-after-create",
+		)
+		banDone <- banErr
+	}()
+	banWaited := false
+	var earlyBan *error
+	require.Eventually(t, func() bool {
+		select {
+		case banErr := <-banDone:
+			earlyBan = &banErr
+			return true
+		default:
+			banWaited = commentServiceApplicationWaiting(ctx, base, "comment_ban_after_create")
+			return banWaited
+		}
+	}, 2*time.Second, 10*time.Millisecond, "ban neither completed nor waited on create's user lock")
+
+	close(notifier.release)
+	created := <-createDone
+	require.NoError(t, created.err)
+	require.NotNil(t, created.view)
+	var banErr error
+	if earlyBan != nil {
+		banErr = *earlyBan
+	} else {
+		banErr = <-banDone
+	}
+	require.NoError(t, banErr)
+	assert.True(t, banWaited, "ban must wait for the create transaction's user lock")
+	var live int64
+	require.NoError(t, base.QueryRow(ctx, `SELECT count(*) FROM comments WHERE user_id = $1 AND deleted_at IS NULL`, target.ID).Scan(&live))
+	assert.Zero(t, live)
+}
+
+func openCommentServiceStore(t *testing.T, ctx context.Context, application string) *store.Store {
+	t.Helper()
+	databaseURL, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	require.NoError(t, err)
+	query := databaseURL.Query()
+	query.Set("application_name", application)
+	databaseURL.RawQuery = query.Encode()
+	st, err := store.New(ctx, databaseURL.String())
+	require.NoError(t, err)
+	t.Cleanup(st.Close)
+	return st
+}
+
+func commentServiceApplicationWaiting(ctx context.Context, observer *store.Store, application string) bool {
+	var waiting bool
+	err := observer.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_stat_activity
+		WHERE application_name = $1 AND state = 'active' AND wait_event_type = 'Lock'
+	)`, application).Scan(&waiting)
+	return err == nil && waiting
+}
+
+func waitForCommentServiceLock(t *testing.T, ctx context.Context, observer *store.Store, application string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return commentServiceApplicationWaiting(ctx, observer, application)
+	}, 2*time.Second, 10*time.Millisecond, "%s did not enter a database lock wait", application)
+}
+
+func assertNoLiveUserCommentsOrOutbox(t *testing.T, ctx context.Context, st *store.Store, userID int64) {
+	t.Helper()
+	var liveComments, outbox int64
+	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM comments WHERE user_id = $1 AND deleted_at IS NULL`, userID).Scan(&liveComments))
+	require.NoError(t, st.QueryRow(ctx, `
+		SELECT count(*) FROM email_outbox e
+		JOIN comments c ON c.id = e.comment_id
+		WHERE c.user_id = $1`, userID).Scan(&outbox))
+	assert.Zero(t, liveComments)
+	assert.Zero(t, outbox)
 }
 
 func TestThread_PaginationAndViews(t *testing.T) {
