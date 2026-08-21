@@ -186,3 +186,64 @@ func completeEmail(value string) bool {
 	address, err := mail.ParseAddress(value)
 	return err == nil && address.Name == "" && strings.EqualFold(address.Address, value)
 }
+
+// AdminOutboxQuery 是站长邮件列表的有界筛选条件。
+type AdminOutboxQuery struct {
+	Search, Status, Kind        string
+	CreatedAfter, CreatedBefore *time.Time
+	BeforeID                    int64
+	Limit                       int
+}
+
+// AdminOutboxRow 只投影管理列表所需字段。RawLastError 仅用于生成稳定分类，禁止序列化。
+type AdminOutboxRow struct {
+	ID            int64
+	ToEmail       string
+	Subject       string
+	Kind          string
+	CommentID     *int64
+	Status        string
+	Attempts      int
+	NextAttemptAt time.Time
+	RawLastError  *string `json:"-"`
+	CreatedAt     time.Time
+	SentAt        *time.Time
+}
+
+// QueryAdminOutbox 按 ID 倒序查询邮件。完整邮箱精确匹配，其他文本部分匹配；
+// Search 中 SQL 通配符按普通字符处理，时间边界均为 inclusive。
+func (s *Store) QueryAdminOutbox(ctx context.Context, q AdminOutboxQuery) ([]AdminOutboxRow, error) {
+	search := strings.ToLower(q.Search)
+	pattern := "%" + escapeLike(search) + "%"
+	exactEmail := completeEmail(search)
+	rows, err := s.db.Query(ctx, `
+		SELECT e.id, e.to_email, e.subject, e.kind, e.comment_id, e.status, e.attempts,
+		       e.next_attempt_at, e.last_error, e.created_at, e.sent_at
+		FROM email_outbox e
+		WHERE ($1 = ''
+		       OR ($2 AND lower(e.to_email) = $1)
+		       OR (NOT $2 AND lower(e.to_email) LIKE $3 ESCAPE '\'))
+		  AND ($4 = '' OR e.status = $4)
+		  AND ($5 = '' OR e.kind = $5)
+		  AND ($6::timestamptz IS NULL OR e.created_at >= $6)
+		  AND ($7::timestamptz IS NULL OR e.created_at <= $7)
+		  AND ($8 = 0 OR e.id < $8)
+		ORDER BY e.id DESC
+		LIMIT $9`, search, exactEmail, pattern, q.Status, q.Kind, q.CreatedAfter, q.CreatedBefore, q.BeforeID, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AdminOutboxRow
+	for rows.Next() {
+		var row AdminOutboxRow
+		if err := rows.Scan(
+			&row.ID, &row.ToEmail, &row.Subject, &row.Kind, &row.CommentID, &row.Status, &row.Attempts,
+			&row.NextAttemptAt, &row.RawLastError, &row.CreatedAt, &row.SentAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}

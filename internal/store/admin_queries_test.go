@@ -13,6 +13,138 @@ import (
 	"github.com/senshinya/blog-comment/internal/store/storetest"
 )
 
+type adminOutboxFixture struct {
+	ToEmail       string
+	Subject       string
+	Kind          string
+	Status        string
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     *string
+	CreatedAt     time.Time
+	SentAt        *time.Time
+}
+
+func insertAdminOutboxFixture(t *testing.T, st *store.Store, f adminOutboxFixture) int64 {
+	t.Helper()
+	if f.Subject == "" {
+		f.Subject = "safe subject"
+	}
+	if f.Kind == "" {
+		f.Kind = "reply"
+	}
+	if f.Status == "" {
+		f.Status = "pending"
+	}
+	if f.NextAttemptAt.IsZero() {
+		f.NextAttemptAt = f.CreatedAt
+	}
+	var id int64
+	err := st.QueryRow(context.Background(), `
+		INSERT INTO email_outbox (
+			to_email, subject, body_text, body_html, kind, status, attempts,
+			next_attempt_at, last_error, headers, created_at, sent_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		RETURNING id`,
+		f.ToEmail, f.Subject, "private body text", "<p>private body html</p>", f.Kind, f.Status, f.Attempts,
+		f.NextAttemptAt, f.LastError, map[string]string{"Authorization": "secret header"}, f.CreatedAt, f.SentAt,
+	).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+func TestAdminOutboxQuerySearchesFiltersPaginatesAndProjectsSafely(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	base := time.Date(2026, 8, 22, 1, 2, 3, 0, time.UTC)
+	raw := "535 Authentication failed for hidden@example.com\r\npassword=secret dsn=postgres://user:pass@db/private SMTP text"
+
+	exactID := insertAdminOutboxFixture(t, st, adminOutboxFixture{
+		ToEmail: "Recipient@Example.com", Kind: "reply", Status: "pending", CreatedAt: base,
+	})
+	partialID := insertAdminOutboxFixture(t, st, adminOutboxFixture{
+		ToEmail: "prefix-recipient@example.com", Kind: "owner_new_comment", Status: "dead",
+		Attempts: 5, LastError: &raw, CreatedAt: base.Add(time.Minute),
+	})
+	shortID := insertAdminOutboxFixture(t, st, adminOutboxFixture{
+		ToEmail: "A@B", Kind: "reply", Status: "sent", CreatedAt: base.Add(2 * time.Minute), SentAt: timePtr(base.Add(3 * time.Minute)),
+	})
+
+	rows, err := st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{Search: "recipient@example.COM", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "complete email search must be exact and case insensitive")
+	assert.Equal(t, exactID, rows[0].ID)
+	assert.Equal(t, "Recipient@Example.com", rows[0].ToEmail, "stored recipient casing is preserved")
+
+	rows, err = st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{Search: "RECIPIENT@", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "ordinary fragments use case-insensitive partial matching")
+	assert.Equal(t, []int64{partialID, exactID}, []int64{rows[0].ID, rows[1].ID})
+
+	rows, err = st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{Search: "a@b", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "syntactically complete short emails still use exact matching")
+	assert.Equal(t, shortID, rows[0].ID)
+
+	rows, err = st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{
+		Status: "dead", Kind: "owner_new_comment", CreatedAfter: timePtr(base.Add(time.Minute)),
+		CreatedBefore: timePtr(base.Add(time.Minute)), Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "created_at boundaries are inclusive")
+	assert.Equal(t, partialID, rows[0].ID)
+	assert.Equal(t, 5, rows[0].Attempts)
+	assert.Equal(t, raw, derefString(rows[0].RawLastError))
+
+	encoded, err := json.Marshal(rows)
+	require.NoError(t, err)
+	for _, secret := range []string{"private body text", "private body html", "secret header", raw, "RawLastError", "raw_last_error"} {
+		assert.NotContains(t, string(encoded), secret)
+	}
+
+	first, err := st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	assert.Equal(t, []int64{shortID, partialID}, []int64{first[0].ID, first[1].ID})
+	last, err := st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{BeforeID: partialID, Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, last, 1)
+	assert.Equal(t, exactID, last[0].ID)
+}
+
+func TestAdminOutboxQueryTreatsSQLWildcardsAsLiteralCharacters(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	now := time.Date(2026, 8, 22, 2, 0, 0, 0, time.UTC)
+	percentID := insertAdminOutboxFixture(t, st, adminOutboxFixture{ToEmail: "literal%marker@example.com", CreatedAt: now})
+	underscoreID := insertAdminOutboxFixture(t, st, adminOutboxFixture{ToEmail: "literal_marker@example.com", CreatedAt: now.Add(time.Second)})
+	backslashID := insertAdminOutboxFixture(t, st, adminOutboxFixture{ToEmail: `literal\\marker@example.com`, CreatedAt: now.Add(2 * time.Second)})
+	insertAdminOutboxFixture(t, st, adminOutboxFixture{ToEmail: "ordinary@example.com", CreatedAt: now.Add(3 * time.Second)})
+
+	for _, tc := range []struct {
+		search string
+		id     int64
+	}{
+		{search: "%", id: percentID},
+		{search: "_", id: underscoreID},
+		{search: `\\`, id: backslashID},
+	} {
+		rows, err := st.QueryAdminOutbox(ctx, store.AdminOutboxQuery{Search: tc.search, Limit: 10})
+		require.NoError(t, err, tc.search)
+		require.Len(t, rows, 1, tc.search)
+		assert.Equal(t, tc.id, rows[0].ID)
+	}
+}
+
+func timePtr(value time.Time) *time.Time { return &value }
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
 func TestAdminCommentQueryFiltersOrdersAndProjectsSafeFields(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()

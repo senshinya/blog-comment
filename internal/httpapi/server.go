@@ -121,6 +121,9 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	api.POST("/users/:id/ban", admin.banUser)
 	api.DELETE("/users/:id/ban", admin.unbanUser)
 	api.GET("/bans", admin.listBans)
+	api.POST("/outbox/query", admin.outboxQuery)
+	api.POST("/outbox/:id/cancel", admin.cancelOutbox)
+	api.POST("/outbox/:id/retry", admin.retryOutbox)
 }
 
 func healthz(d Deps) gin.HandlerFunc {

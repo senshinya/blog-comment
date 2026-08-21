@@ -115,6 +115,62 @@ func (s *Store) MarkEmailCancelled(ctx context.Context, id int64) error {
 	return s.markOutbox(ctx, `UPDATE email_outbox SET status = 'cancelled' WHERE id = $1`, id)
 }
 
+// CancelPendingEmail 原子地只取消 pending 邮件。
+func (s *Store) CancelPendingEmail(ctx context.Context, id int64) error {
+	tag, err := s.db.Exec(ctx, `UPDATE email_outbox SET status = 'cancelled' WHERE id = $1 AND status = 'pending'`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.outboxStateError(ctx, id)
+	}
+	return nil
+}
+
+// RetryDeadEmail 原子地把 dead 邮件重置为立即可领取的 pending 邮件。
+func (s *Store) RetryDeadEmail(ctx context.Context, id int64, now time.Time) error {
+	_, err := s.RetryDeadEmailWithLastError(ctx, id, now)
+	return err
+}
+
+// RetryDeadEmailWithLastError 与 RetryDeadEmail 的状态迁移相同，并原子返回被清除的
+// terminal 错误供管理审计分类。CTE 只读取 id 与 last_error，不加载邮件内容或 headers。
+func (s *Store) RetryDeadEmailWithLastError(ctx context.Context, id int64, now time.Time) (*string, error) {
+	var lastError *string
+	err := s.db.QueryRow(ctx, `
+		WITH target AS MATERIALIZED (
+			SELECT id, last_error
+			FROM email_outbox
+			WHERE id = $1 AND status = 'dead'
+			FOR UPDATE
+		), updated AS (
+			UPDATE email_outbox e
+			SET status = 'pending', attempts = 0, last_error = NULL, sent_at = NULL, next_attempt_at = $2
+			FROM target t
+			WHERE e.id = t.id
+			RETURNING t.last_error
+		)
+		SELECT last_error FROM updated`, id, now).Scan(&lastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, s.outboxStateError(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return lastError, nil
+}
+
+func (s *Store) outboxStateError(ctx context.Context, id int64) error {
+	var exists bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM email_outbox WHERE id = $1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return apperr.ErrConflict
+	}
+	return apperr.ErrNotFound
+}
+
 func (s *Store) markOutbox(ctx context.Context, sql string, args ...any) error {
 	tag, err := s.db.Exec(ctx, sql, args...)
 	if err != nil {
