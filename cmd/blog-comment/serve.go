@@ -14,8 +14,19 @@ import (
 	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/config"
 	"github.com/senshinya/blog-comment/internal/httpapi"
+	"github.com/senshinya/blog-comment/internal/notify"
 	"github.com/senshinya/blog-comment/internal/store"
 )
+
+// buildNotify 组装通知链路：SMTP 发送器 → worker → 事务内入队并在提交后唤醒 worker 的 Notifier。
+func buildNotify(cfg *config.Config, st *store.Store, log *slog.Logger) (*notify.Notifier, *notify.Worker) {
+	worker := notify.NewWorker(st, notify.NewSMTPSender(cfg.SMTP), log)
+	notifier := notify.NewNotifier(notify.Config{
+		OwnerEmail: cfg.OwnerEmail, OwnerGitHubID: cfg.OwnerGitHubID,
+		SiteOrigin: cfg.SiteOrigin, PublicURL: cfg.PublicURL, Secret: cfg.SessionSecret,
+	}, worker.Wake)
+	return notifier, worker
+}
 
 func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	cfg, err := config.FromEnv()
@@ -43,7 +54,8 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin,
 		Secret: cfg.SessionSecret, CookieSecure: cfg.CookieSecure,
 	}, st, sessions)
-	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
+	notifier, worker := buildNotify(cfg, st, log)
+	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)
 	router := httpapi.NewRouter(httpapi.Deps{
 		Cfg: cfg, Store: st, Sessions: sessions, GitHub: gh, Comments: svc, Log: log, Version: version,
 	})
@@ -57,7 +69,21 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	go sessionJanitor(ctx, st, log)
+	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
+	defer cancelRuntime()
+	go sessionJanitor(runtimeCtx, st, log)
+	workerDone := make(chan struct{})
+	go func() {
+		worker.Run(runtimeCtx)
+		close(workerDone)
+	}()
+	waitWorker := func() {
+		select {
+		case <-workerDone:
+		case <-time.After(worker.BatchTimeout):
+			log.Warn("等待 outbox worker 超时，强制退出")
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
@@ -68,6 +94,8 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 
 	select {
 	case err := <-errCh:
+		cancelRuntime()
+		waitWorker()
 		if !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("HTTP 服务退出: %w", err)
 		}
@@ -76,11 +104,13 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		log.Info("收到退出信号，开始优雅关闭")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		err := srv.Shutdown(shutdownCtx)
+		waitWorker()
+		return err
 	}
 }
 
-// sessionJanitor 启动时和之后每天清理一次过期会话。Plan 2 的 outbox worker 落地后可并入。
+// sessionJanitor 启动时和之后每天清理一次过期会话。
 func sessionJanitor(ctx context.Context, st *store.Store, log *slog.Logger) {
 	run := func() {
 		n, err := st.DeleteExpiredSessions(ctx, time.Now())

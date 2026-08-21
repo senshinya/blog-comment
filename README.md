@@ -1,6 +1,6 @@
 # blog-comment
 
-自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁均已实现；邮件通知与 giscus 一次性导入评论是后续计划，见下文「未实现的功能」。
+自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁与邮件通知均已实现；giscus 一次性导入评论是后续计划，见下文「未实现的功能」。
 
 设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`
 
@@ -51,8 +51,8 @@ docker compose --profile app up -d --build
 | `SITE_ORIGIN` | 是 | 博客站点 origin（`http(s)://host`，不能带路径/query/fragment）；用于 CORS 白名单、`return_to` 校验 |
 | `PUBLIC_URL` | 是 | 本服务对外可访问的 origin；用于 OAuth 回调地址 |
 | `OWNER_GITHUB_ID` | 是 | 博主的 GitHub 数字 ID（正整数，`curl https://api.github.com/users/<login>` 返回的 `id`） |
-| `OWNER_EMAIL` | 否，默认空 | 未设置时启动日志会 warn「博主通知已关闭」；邮件通知功能本身尚未实现，见下文 |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 是 | 目前必须提供合法值才能通过启动校验，但服务尚未实际发信（见下文「未实现的功能」） |
+| `OWNER_EMAIL` | 否，默认空 | 博主通知收件地址；未设置时启动日志会 warn「博主通知已关闭」 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 是 | SMTP 连接与发件人配置；用户名非空时自动协商 AUTH |
 | `COOKIE_SECURE` | 否，默认 `true` | 本地 http 开发需设为 `false` |
 | `ENV` | 否，默认 `production` | `production` 或 `development`；`development` 会额外挂载 `/dev` 手工验收页 |
 | `LISTEN_ADDR` | 否，默认 `:8080` | HTTP 监听地址 |
@@ -61,6 +61,25 @@ docker compose --profile app up -d --build
 | `TRUSTED_PROXIES` | 否，默认 `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 反向代理 IP/CIDR 列表，逗号分隔；非法条目会导致启动失败，详见「部署」 |
 
 配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。
+
+## 邮件通知
+
+邮件只在评论创建成功时触发；编辑、删除、reaction 和导入均不发信。一条评论最多产生以下两封邮件，并且只通知直接父评论作者：
+
+- `owner_new_comment` 发往 `OWNER_EMAIL`，条件是该地址已配置且评论者不是博主。
+- `reply` 发往父评论作者，条件是评论有 `parent_id`、父作者不是评论者本人、父作者有邮箱、已开启 `notify_replies` 且未被封禁。父作者是博主且已配置 `OWNER_EMAIL` 时，由上一封博主通知覆盖，不再重复发送；未配置 `OWNER_EMAIL` 时，博主按普通用户处理。
+
+`OWNER_EMAIL` 为空只会关闭 `owner_new_comment`；符合上述条件的普通回复通知仍会发送。SMTP 端口 `465` 使用隐式 TLS，`587` 强制 STARTTLS，其他端口（包括本地 Mailpit 的 `1025`）使用机会式 TLS。
+
+邮件先写入 outbox，再由后台 worker 发送。失败后分别等待 1 分钟、5 分钟、30 分钟和 2 小时重试；第 5 次发送失败后状态变为 `dead`，不再重试。回复通知带有 `/unsubscribe` 退订链接，访问后会关闭该用户的回复通知。
+
+本地可启动 Mailpit 接收测试邮件；compose 配置允许 app 使用任意开发凭据完成 SMTP AUTH：
+
+```bash
+docker compose up -d mailpit
+```
+
+Web UI：http://localhost:8025
 
 ## 子命令
 
@@ -102,7 +121,6 @@ docker run -d --name blog-comment -p 8080:8080 --env-file .env ghcr.io/senshinya
 
 以下能力在设计文档中有描述，但本仓库当前代码尚未实现，属于后续计划：
 
-- **邮件通知**：`comment.Notifier` 接口已预留（`internal/comment/service.go`），当前服务始终使用空实现 `NopNotifier`，不会真正发信；outbox、worker、SMTP 发送、退订等在后续计划中落地。
 - **giscus 导入器**：一次性从 giscus/GitHub Discussions 导入历史评论的 `import-giscus` 子命令尚未实现；数据模型中的 `CreatedAt`、`GitHubNodeID` 等字段已为此预留。
 
 ## CI 与镜像
