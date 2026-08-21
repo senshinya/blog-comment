@@ -162,6 +162,36 @@ func (s *Store) GetComment(ctx context.Context, id int64) (*Comment, error) {
 	return scanComment(s.db.QueryRow(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.id = $1`, id))
 }
 
+// GetCommentsForShare reads and locks comments in id order until the current transaction finishes.
+// The outbox worker uses this to linearize deletion with the decision to send notifications.
+func (s *Store) GetCommentsForShare(ctx context.Context, ids []int64) (map[int64]Comment, error) {
+	if _, inTx := s.db.(pgx.Tx); !inTx {
+		return nil, errors.New("GetCommentsForShare 必须在 Store.Tx 内调用")
+	}
+	comments := make(map[int64]Comment, len(ids))
+	if len(ids) == 0 {
+		return comments, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT `+commentCols("c")+`
+		FROM comments c
+		WHERE c.id = ANY($1)
+		ORDER BY c.id
+		FOR SHARE`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var comment Comment
+		if err := rows.Scan(comment.scanDests()...); err != nil {
+			return nil, err
+		}
+		comments[comment.ID] = comment
+	}
+	return comments, rows.Err()
+}
+
 func (s *Store) GetCommentWithUser(ctx context.Context, id int64) (*CommentWithUser, error) {
 	var cw CommentWithUser
 	err := s.db.QueryRow(ctx, `
@@ -196,7 +226,39 @@ func (s *Store) SoftDeleteComment(ctx context.Context, id int64) error {
 }
 
 func (s *Store) SoftDeleteUserComments(ctx context.Context, userID int64) (int64, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE comments SET deleted_at = now() WHERE user_id = $1 AND deleted_at IS NULL`, userID)
+	if _, inTx := s.db.(pgx.Tx); !inTx {
+		return 0, errors.New("SoftDeleteUserComments 必须在 Store.Tx 内调用")
+	}
+	// 先取得写意向表锁再锁行，避免与 rerender 的更强表锁形成锁升级环。
+	if _, err := s.db.Exec(ctx, `LOCK TABLE comments IN ROW EXCLUSIVE MODE`); err != nil {
+		return 0, err
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT id
+		FROM comments
+		WHERE user_id = $1 AND deleted_at IS NULL
+		ORDER BY id
+		FOR UPDATE`, userID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE comments SET deleted_at = now() WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return 0, err
 	}

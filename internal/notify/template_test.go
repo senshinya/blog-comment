@@ -102,6 +102,23 @@ func TestRender_ContentRules(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestRender_HTMLHasNoTrailingWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		kind  string
+		reply bool
+	}{
+		{kind: notify.KindOwnerNewComment, reply: false},
+		{kind: notify.KindOwnerNewComment, reply: true},
+		{kind: notify.KindReply, reply: true},
+	} {
+		rendered, err := notify.Render(tc.kind, sampleData(tc.reply))
+		require.NoError(t, err)
+		for _, line := range strings.Split(rendered.HTML, "\n") {
+			assert.Equal(t, strings.TrimRight(line, " \t"), line)
+		}
+	}
+}
+
 func TestHelpers(t *testing.T) {
 	assert.Equal(t, "Alice", notify.Nickname(&store.User{Login: "alice", Name: "Alice"}))
 	assert.Equal(t, "alice", notify.Nickname(&store.User{Login: "alice"}))

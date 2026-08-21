@@ -2,11 +2,9 @@ package notify
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
-	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
@@ -66,17 +64,30 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 		if claimed == 0 {
 			return nil
 		}
+		commentIDs := make([]int64, 0, claimed)
+		seenCommentIDs := make(map[int64]struct{}, claimed)
+		for _, email := range emails {
+			if email.CommentID == nil {
+				continue
+			}
+			if _, seen := seenCommentIDs[*email.CommentID]; seen {
+				continue
+			}
+			seenCommentIDs[*email.CommentID] = struct{}{}
+			commentIDs = append(commentIDs, *email.CommentID)
+		}
+		comments, err := tx.GetCommentsForShare(ctx, commentIDs)
+		if err != nil {
+			return err
+		}
 
 		messages := make([]Message, 0, claimed)
 		live := make([]store.OutboxEmail, 0, claimed)
 		cancelled := 0
 		for _, email := range emails {
 			if email.CommentID != nil {
-				comment, err := tx.GetComment(ctx, *email.CommentID)
-				if err != nil && !errors.Is(err, apperr.ErrNotFound) {
-					return err
-				}
-				if errors.Is(err, apperr.ErrNotFound) || comment.Deleted() {
+				comment, exists := comments[*email.CommentID]
+				if !exists || comment.Deleted() {
 					if err := tx.MarkEmailCancelled(ctx, email.ID); err != nil {
 						return err
 					}

@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"errors"
+	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -22,6 +24,31 @@ func insert(t *testing.T, s *store.Store, p store.InsertCommentParams) *store.Co
 	c, err := s.InsertComment(context.Background(), p)
 	require.NoError(t, err)
 	return c
+}
+
+func openCommentTestStore(t *testing.T, ctx context.Context, application string) *store.Store {
+	t.Helper()
+	databaseURL, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	require.NoError(t, err)
+	query := databaseURL.Query()
+	query.Set("application_name", application)
+	databaseURL.RawQuery = query.Encode()
+	st, err := store.New(ctx, databaseURL.String())
+	require.NoError(t, err)
+	t.Cleanup(st.Close)
+	return st
+}
+
+func waitForCommentTestLock(t *testing.T, ctx context.Context, observer *store.Store, application string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := observer.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE application_name = $1 AND state = 'active' AND wait_event_type = 'Lock'
+		)`, application).Scan(&waiting)
+		return err == nil && waiting
+	}, 2*time.Second, 10*time.Millisecond, "%s did not enter a database lock wait", application)
 }
 
 func TestComment_InsertGetUpdateDelete(t *testing.T) {
@@ -88,7 +115,14 @@ func TestComment_SoftDeleteUserCommentsAndTimes(t *testing.T) {
 	require.Len(t, times, 2)
 	assert.True(t, times[0].Before(times[1]), "升序")
 
-	n, err := s.SoftDeleteUserComments(ctx, a.ID)
+	_, err = s.SoftDeleteUserComments(ctx, a.ID)
+	require.EqualError(t, err, "SoftDeleteUserComments 必须在 Store.Tx 内调用")
+	var n int64
+	err = s.Tx(ctx, func(tx *store.Store) error {
+		var deleteErr error
+		n, deleteErr = tx.SoftDeleteUserComments(ctx, a.ID)
+		return deleteErr
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), n)
 	cnt, err := s.CountPageComments(ctx, pg.ID)
@@ -98,6 +132,60 @@ func TestComment_SoftDeleteUserCommentsAndTimes(t *testing.T) {
 	times, err = s.UserCommentTimesSince(ctx, a.ID, now.Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Len(t, times, 3, "限速统计包含已删除的")
+}
+
+func TestComment_BulkDeleteDoesNotDeadlockRerender(t *testing.T) {
+	base := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	rerenderStore := openCommentTestStore(t, ctx, "comments_rerender_lock_upgrade")
+	deleteStore := openCommentTestStore(t, ctx, "comments_bulk_delete_lock_upgrade")
+	t.Cleanup(cancel)
+
+	user := mkUser(t, base, 20)
+	page := mkPage(t, base, "/bulk-delete-rerender")
+	comment := insert(t, base, store.InsertCommentParams{
+		PageID: page.ID, UserID: user.ID, BodyMD: "body", BodyHTML: "<p>old</p>",
+	})
+
+	rerenderLocked := make(chan struct{})
+	allowRerenderUpdate := make(chan struct{})
+	rerenderDone := make(chan error, 1)
+	go func() {
+		rerenderDone <- rerenderStore.Tx(ctx, func(tx *store.Store) error {
+			if err := tx.LockCommentsForRerender(ctx); err != nil {
+				return err
+			}
+			close(rerenderLocked)
+			select {
+			case <-allowRerenderUpdate:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return tx.UpdateCommentHTML(ctx, comment.ID, "<p>new</p>")
+		})
+	}()
+	select {
+	case <-rerenderLocked:
+	case <-ctx.Done():
+		t.Fatal("rerender transaction did not acquire its table lock")
+	}
+
+	deleteDone := make(chan error, 1)
+	go func() {
+		deleteDone <- deleteStore.Tx(ctx, func(tx *store.Store) error {
+			_, err := tx.SoftDeleteUserComments(ctx, user.ID)
+			return err
+		})
+	}()
+	waitForCommentTestLock(t, ctx, base, "comments_bulk_delete_lock_upgrade")
+	close(allowRerenderUpdate)
+
+	require.NoError(t, <-rerenderDone)
+	require.NoError(t, <-deleteDone)
+	stored, err := base.GetComment(ctx, comment.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.Deleted())
+	assert.Equal(t, "<p>new</p>", stored.BodyHTML)
 }
 
 func TestComment_RootsPaginationAndDescendants(t *testing.T) {

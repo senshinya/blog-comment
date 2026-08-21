@@ -5,7 +5,7 @@
     <a href="{{.AuthorURL}}" style="color:#0969da;text-decoration:none;font-weight:600;">{{.AuthorName}}</a>
     于 {{.Time}}{{if .IsReply}} 回复了 <strong>{{.ParentAuthorName}}</strong> 在《{{.Title}}》下的评论{{else}} 在《{{.Title}}》下发表了评论{{end}}。
   </p>
-  {{if .IsReply}}<blockquote style="margin:0 0 16px;padding:8px 12px;border-left:3px solid #d0d7de;color:#57606a;font-size:14px;line-height:1.6;">{{.ParentQuote}}</blockquote>{{end}}
+{{if .IsReply}}  <blockquote style="margin:0 0 16px;padding:8px 12px;border-left:3px solid #d0d7de;color:#57606a;font-size:14px;line-height:1.6;">{{.ParentQuote}}</blockquote>{{end}}
   <div style="font-size:15px;line-height:1.7;word-break:break-word;">{{.BodyHTML}}</div>
   <p style="margin:24px 0 0;"><a href="{{.Link}}" style="display:inline-block;padding:8px 14px;background:#1f883d;color:#fff;border-radius:6px;text-decoration:none;font-size:14px;">查看评论</a></p>
 </div>
