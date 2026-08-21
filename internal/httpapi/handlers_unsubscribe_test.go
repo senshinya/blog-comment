@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/notify"
 )
 
@@ -75,6 +76,32 @@ func TestUnsubscribe_UnknownUserIsStill200(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), tok)
 	assert.NotContains(t, w.Body.String(), "424242")
 	assert.NotContains(t, w.Body.String(), string(e.cfg.SessionSecret))
+}
+
+func TestUnsubscribe_IgnoresSessionCookies(t *testing.T) {
+	t.Run("有效会话不续期", func(t *testing.T) {
+		e := newTestEnv(t)
+		u, sessionCookie := e.loginAs(7, "alice")
+		tok := notify.UnsubscribeToken(e.cfg.SessionSecret, u.ID)
+
+		w := e.do(http.MethodGet, "/unsubscribe?token="+tok, nil, sessionCookie)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assertUnsubscribeHTML(t, w, "已退订")
+		assert.Empty(t, w.Header().Values("Set-Cookie"), "退订端点不应读取或续期会话")
+		got, err := e.store.GetUser(context.Background(), u.ID)
+		require.NoError(t, err)
+		assert.False(t, got.NotifyReplies)
+	})
+
+	t.Run("无效会话不清 cookie", func(t *testing.T) {
+		e := newTestEnv(t)
+		invalidCookie := &http.Cookie{Name: auth.CookieName, Value: "not-a-session"}
+
+		w := e.do(http.MethodGet, "/unsubscribe?token=garbage", nil, invalidCookie)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assertUnsubscribeHTML(t, w, "无效")
+		assert.Empty(t, w.Header().Values("Set-Cookie"), "退订端点不应读取或清理会话")
+	})
 }
 
 func assertUnsubscribeHTML(t *testing.T, w *httptest.ResponseRecorder, bodyContains string) {
