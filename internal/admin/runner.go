@@ -24,6 +24,8 @@ var (
 	errProgressPersistence   = errors.New("任务进度写入失败")
 	errCancellationRequested = errors.New("任务已请求取消")
 	errCancellationProbe     = errors.New("读取任务取消状态失败")
+	errExecutorPanic         = errors.New("任务执行器发生 panic")
+	errJobFinalization       = errors.New("任务终态写入失败")
 )
 
 // ProgressSink receives already structured, non-secret operational progress.
@@ -126,35 +128,43 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 			continue
 		}
-		r.runOwned(ctx)
+		ownedErr := r.runOwned(ctx)
 		if err := lock.Release(context.Background()); err != nil {
 			r.logger().Warn("释放维护任务执行权失败")
 		}
-		return
+		if ctx.Err() != nil || ownedErr == nil {
+			return
+		}
+		if !r.wait(ctx) {
+			return
+		}
 	}
 }
 
-func (r *Runner) runOwned(ctx context.Context) {
+func (r *Runner) runOwned(ctx context.Context) error {
 	for ctx.Err() == nil {
 		job, err := r.Store.ClaimAdminJob(ctx)
 		if err != nil {
 			r.logger().Warn("领取维护任务失败")
 			if !r.wait(ctx) {
-				return
+				return nil
 			}
 			continue
 		}
 		if job == nil {
 			if !r.wait(ctx) {
-				return
+				return nil
 			}
 			continue
 		}
-		r.execute(ctx, job)
+		if err := r.execute(ctx, job); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (r *Runner) execute(parent context.Context, job *store.AdminJob) {
+func (r *Runner) execute(parent context.Context, job *store.AdminJob) error {
 	execCtx, cancelExec := context.WithCancel(parent)
 	monitorCtx, stopMonitor := context.WithCancel(parent)
 	monitorDone := make(chan error, 1)
@@ -169,7 +179,7 @@ func (r *Runner) execute(parent context.Context, job *store.AdminJob) {
 	if executor == nil {
 		executeErr = errors.New("缺少任务执行器")
 	} else {
-		result, executeErr = executor.Execute(execCtx, job, sink)
+		result, executeErr = executeSafely(executor, execCtx, job, sink)
 	}
 	executionContextCancelled := execCtx.Err() != nil
 	stopMonitor()
@@ -209,7 +219,19 @@ func (r *Runner) execute(parent context.Context, job *store.AdminJob) {
 	}
 	if err := r.Store.FinishAdminJob(finalCtx, job.ID, finish); err != nil {
 		r.logger().Warn("完成维护任务状态写入失败", "job_id", job.ID, "kind", job.Kind)
+		return errJobFinalization
 	}
+	return nil
+}
+
+func executeSafely(executor Executor, ctx context.Context, job *store.AdminJob, sink ProgressSink) (result map[string]any, err error) {
+	defer func() {
+		if recover() != nil {
+			result = nil
+			err = errExecutorPanic
+		}
+	}()
+	return executor.Execute(ctx, job, sink)
 }
 
 func (r *Runner) monitorCancellation(ctx context.Context, jobID int64, cancel context.CancelFunc) error {
@@ -241,6 +263,9 @@ func (r *Runner) monitorCancellation(ctx context.Context, jobID int64, cancel co
 }
 
 func failureCode(kind string, err error) string {
+	if errors.Is(err, errExecutorPanic) {
+		return "internal_error"
+	}
 	if errors.Is(err, errProgressPersistence) || errors.Is(err, errCancellationProbe) {
 		return "database_error"
 	}
@@ -361,9 +386,42 @@ func (s *progressSink) Flush(ctx context.Context) error {
 
 func sanitizeJobPayload(raw map[string]any) (map[string]any, error) {
 	safe := safeJobDataMap(raw)
+	if rawMappings, ok := raw["mappings"].([]any); ok {
+		safeMappings, _ := safe["mappings"].([]any)
+		truncated := len(rawMappings) - len(safeMappings)
+		if truncated > 0 {
+			omitted, ok := nonNegativeJobCount(safe["omitted"])
+			if !ok {
+				omitted = 0
+			}
+			const maxInt64 = int64(^uint64(0) >> 1)
+			if int64(truncated) > maxInt64-omitted {
+				return nil, errUnsafeJobProgress
+			}
+			safe["omitted"] = omitted + int64(truncated)
+		}
+	}
 	encoded, err := json.Marshal(safe)
 	if err != nil || len(encoded) >= importer.MaxImportProgressBytes {
 		return nil, errUnsafeJobProgress
 	}
 	return safe, nil
+}
+
+func nonNegativeJobCount(value any) (int64, bool) {
+	switch count := value.(type) {
+	case nil:
+		return 0, true
+	case int:
+		return int64(count), count >= 0
+	case int64:
+		return count, count >= 0
+	case float64:
+		if count < 0 || count > float64(int64(^uint64(0)>>1)) || float64(int64(count)) != count {
+			return 0, false
+		}
+		return int64(count), true
+	default:
+		return 0, false
+	}
 }

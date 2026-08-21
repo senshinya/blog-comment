@@ -1,18 +1,24 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/importer"
 	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
 )
@@ -40,17 +46,7 @@ func TestAdminRunnerRecoversBeforeClaimAndWakeRunsQueuedJob(t *testing.T) {
 	}, discardRunnerLog())
 	runner.PollInterval = time.Hour
 	runner.CancelPollInterval = 5 * time.Millisecond
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(runCtx); close(done) }()
-	t.Cleanup(func() {
-		stop()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("runner did not stop")
-		}
-	})
+	startAdminRunner(t, runner)
 
 	waitAdminJob(t, st, inherited.ID, func(job *store.AdminJob) bool { return job.Status == "interrupted" })
 	recovered, err := st.GetAdminJob(ctx, inherited.ID)
@@ -93,17 +89,7 @@ func TestAdminRunnerCancelAPIReachesInFlightContextAndPersistsSafeStatus(t *test
 		}),
 	}, discardRunnerLog())
 	runner.CancelPollInterval = 5 * time.Millisecond
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(runCtx); close(done) }()
-	t.Cleanup(func() {
-		stop()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("runner did not stop")
-		}
-	})
+	startAdminRunner(t, runner)
 
 	select {
 	case <-started:
@@ -137,16 +123,9 @@ func TestAdminRunnerExecutorErrorIsClassifiedWithoutRawFixture(t *testing.T) {
 			return map[string]any{"private": secret}, errors.New(secret)
 		}),
 	}, discardRunnerLog())
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(runCtx); close(done) }()
+	stopRunner := startAdminRunner(t, runner)
 	finished := waitAdminJob(t, st, job.ID, func(job *store.AdminJob) bool { return job.Status == "failed" })
-	stop()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("runner did not stop")
-	}
+	stopRunner()
 	require.NotNil(t, finished.ErrorCode)
 	assert.Equal(t, "rerender_failed", *finished.ErrorCode)
 	require.NotNil(t, finished.ErrorSummary)
@@ -168,18 +147,11 @@ func TestAdminRunnerExecutorLocalDeadlineIsFailureNotCancellation(t *testing.T) 
 			return nil, context.DeadlineExceeded
 		}),
 	}, discardRunnerLog())
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(runCtx); close(done) }()
+	stopRunner := startAdminRunner(t, runner)
 	finished := waitAdminJob(t, st, job.ID, func(job *store.AdminJob) bool {
 		return job.Status == "failed" || job.Status == "cancelled"
 	})
-	stop()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("runner did not stop")
-	}
+	stopRunner()
 	assert.Equal(t, "failed", finished.Status)
 	require.NotNil(t, finished.ErrorCode)
 	assert.Equal(t, "rerender_failed", *finished.ErrorCode)
@@ -203,9 +175,7 @@ func TestAdminRunnerCancellationProbeFailureCancelsExecutorButPersistsDatabaseFa
 	runner.cancelRequested = func(context.Context, int64) (bool, error) {
 		return false, errors.New("raw database fixture")
 	}
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(runCtx); close(done) }()
+	stopRunner := startAdminRunner(t, runner)
 	select {
 	case <-cancelObserved:
 	case <-time.After(3 * time.Second):
@@ -214,12 +184,7 @@ func TestAdminRunnerCancellationProbeFailureCancelsExecutorButPersistsDatabaseFa
 	finished := waitAdminJob(t, st, job.ID, func(job *store.AdminJob) bool {
 		return job.Status == "failed" || job.Status == "cancelled"
 	})
-	stop()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("runner did not stop")
-	}
+	stopRunner()
 	assert.Equal(t, "failed", finished.Status)
 	require.NotNil(t, finished.ErrorCode)
 	assert.Equal(t, "database_error", *finished.ErrorCode)
@@ -238,6 +203,11 @@ func TestAdminRunnerSecondInstanceStaysPassiveThenTakesOverAfterLockRelease(t *t
 	ownerLock, acquired, err := st.AcquireAdminRunnerLock(context.Background())
 	require.NoError(t, err)
 	require.True(t, acquired)
+	t.Cleanup(func() {
+		if err := ownerLock.Release(context.Background()); err != nil {
+			t.Errorf("release owner lock: %v", err)
+		}
+	})
 
 	executed := make(chan int64, 1)
 	runner := NewRunner(st, map[string]Executor{
@@ -260,9 +230,7 @@ func TestAdminRunnerSecondInstanceStaysPassiveThenTakesOverAfterLockRelease(t *t
 	}
 
 	require.NoError(t, ownerLock.Release(context.Background()))
-	takeoverCtx, stopTakeover := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { runner.Run(takeoverCtx); close(done) }()
+	stopTakeover := startAdminRunner(t, runner)
 	select {
 	case executedID := <-executed:
 		assert.Equal(t, job.ID, executedID)
@@ -271,11 +239,119 @@ func TestAdminRunnerSecondInstanceStaysPassiveThenTakesOverAfterLockRelease(t *t
 	}
 	waitAdminJob(t, st, job.ID, func(job *store.AdminJob) bool { return job.Status == "succeeded" })
 	stopTakeover()
+}
+
+func TestAdminRunnerExecutorPanicIsPrivateAndDoesNotStopLaterJobs(t *testing.T) {
+	st := storetest.Open(t)
+	owner := runnerUser(t, st, 7107)
+	first, err := st.CreateAdminJob(context.Background(), store.CreateAdminJobParams{
+		Kind: "rerender", Params: map[string]any{"batch": 1}, RequestedBy: owner.ID,
+	})
+	require.NoError(t, err)
+	const privatePanic = "token=github_secret email=owner@example.com body=private search=needle"
+	var logs bytes.Buffer
+	var calls atomic.Int32
+	runner := NewRunner(st, map[string]Executor{
+		"rerender": ExecutorFunc(func(ctx context.Context, _ *store.AdminJob, sink ProgressSink) (map[string]any, error) {
+			call := calls.Add(1)
+			if call == 1 {
+				if err := sink.Report(ctx, map[string]any{"processed": 1}); err != nil {
+					return nil, err
+				}
+				panic(privatePanic)
+			}
+			return map[string]any{"processed": 2, "updated": 2}, nil
+		}),
+	}, slog.New(slog.NewTextHandler(&logs, nil)))
+	runner.PollInterval = 5 * time.Millisecond
+	stopRunner := startAdminRunner(t, runner)
+
+	panicked := waitAdminJob(t, st, first.ID, func(job *store.AdminJob) bool { return job.Status == "failed" })
+	require.NotNil(t, panicked.ErrorCode)
+	assert.Equal(t, "internal_error", *panicked.ErrorCode)
+	require.NotNil(t, panicked.ErrorSummary)
+	assert.Equal(t, "任务执行失败", *panicked.ErrorSummary)
+	assert.Equal(t, float64(1), panicked.Progress["processed"], "panic path must flush final progress")
+	assert.NotContains(t, *panicked.ErrorSummary, privatePanic)
+	assert.NotContains(t, logs.String(), privatePanic)
+
+	second, err := st.CreateAdminJob(context.Background(), store.CreateAdminJobParams{
+		Kind: "rerender", Params: map[string]any{"batch": 1}, RequestedBy: owner.ID,
+	})
+	require.NoError(t, err)
+	runner.Wake()
+	waitAdminJob(t, st, second.ID, func(job *store.AdminJob) bool { return job.Status == "succeeded" })
+	assert.EqualValues(t, 2, calls.Load())
+
+	stopRunner()
+	lock, acquired, err := st.AcquireAdminRunnerLock(context.Background())
+	require.NoError(t, err)
+	require.True(t, acquired, "panic path leaked runner advisory lock")
+	require.NoError(t, lock.Release(context.Background()))
+}
+
+func TestAdminRunnerTransientFinalizeFailureRecoversWithoutReexecutingCompletedJob(t *testing.T) {
+	st := storetest.Open(t)
+	installOneShotAdminJobFinalizeFailure(t)
+	owner := runnerUser(t, st, 7108)
+	first, err := st.CreateAdminJob(context.Background(), store.CreateAdminJobParams{
+		Kind: "rerender", Params: map[string]any{"batch": 1}, RequestedBy: owner.ID,
+	})
+	require.NoError(t, err)
+	calls := make(chan int64, 2)
+	runner := NewRunner(st, map[string]Executor{
+		"rerender": ExecutorFunc(func(_ context.Context, job *store.AdminJob, _ ProgressSink) (map[string]any, error) {
+			calls <- job.ID
+			return map[string]any{"processed": 1, "updated": 1}, nil
+		}),
+	}, discardRunnerLog())
+	runner.PollInterval = 5 * time.Millisecond
+	stopRunner := startAdminRunner(t, runner)
+
+	interrupted := waitAdminJob(t, st, first.ID, func(job *store.AdminJob) bool { return job.Status == "interrupted" })
+	require.NotNil(t, interrupted.ErrorCode)
+	assert.Equal(t, "interrupted", *interrupted.ErrorCode)
 	select {
-	case <-done:
+	case id := <-calls:
+		assert.Equal(t, first.ID, id)
 	case <-time.After(3 * time.Second):
-		t.Fatal("takeover runner did not stop")
+		t.Fatal("first executor call was not observed")
 	}
+	select {
+	case id := <-calls:
+		t.Fatalf("completed external work was automatically re-executed for job %d", id)
+	default:
+	}
+
+	second, err := st.CreateAdminJob(context.Background(), store.CreateAdminJobParams{
+		Kind: "rerender", Params: map[string]any{"batch": 1}, RequestedBy: owner.ID,
+	})
+	require.NoError(t, err, "automatic recovery must free the active-job uniqueness slot")
+	runner.Wake()
+	waitAdminJob(t, st, second.ID, func(job *store.AdminJob) bool { return job.Status == "succeeded" })
+	select {
+	case id := <-calls:
+		assert.Equal(t, second.ID, id)
+	case <-time.After(3 * time.Second):
+		t.Fatal("runner did not continue after finalize recovery")
+	}
+	stopRunner()
+}
+
+func TestAdminRunnerProgressTruncationAddsToOmittedAndStaysBounded(t *testing.T) {
+	mappings := make([]any, importer.MaxImportMappingRecords+3)
+	for i := range mappings {
+		mappings[i] = map[string]any{
+			"phase": "mapping", "outcome": "mapped", "discussion_number": i + 1, "page_key": "/post",
+		}
+	}
+	safe, err := sanitizeJobPayload(map[string]any{"mappings": mappings, "omitted": 2})
+	require.NoError(t, err)
+	require.Len(t, safe["mappings"], importer.MaxImportMappingRecords)
+	assert.EqualValues(t, 5, safe["omitted"])
+	encoded, err := json.Marshal(safe)
+	require.NoError(t, err)
+	assert.Less(t, len(encoded), importer.MaxImportProgressBytes)
 }
 
 func TestAdminRunnerProgressSinkThrottlesFinalizesAndBounds(t *testing.T) {
@@ -355,4 +431,60 @@ func waitAdminJob(t *testing.T, st *store.Store, id int64, predicate func(*store
 
 func discardRunnerLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func startAdminRunner(t *testing.T, runner *Runner) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("runner did not stop")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	go func() {
+		runner.Run(ctx)
+		close(done)
+	}()
+	return stop
+}
+
+func installOneShotAdminJobFinalizeFailure(t *testing.T) {
+	t.Helper()
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	require.NotEmpty(t, databaseURL)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `DROP TRIGGER IF EXISTS admin_job_finalize_fault ON admin_jobs`)
+		_, _ = conn.Exec(context.Background(), `DROP FUNCTION IF EXISTS admin_job_finalize_fault()`)
+		_, _ = conn.Exec(context.Background(), `DROP SEQUENCE IF EXISTS admin_job_finalize_fault_seq`)
+		_ = conn.Close(context.Background())
+	})
+	_, err = conn.Exec(ctx, `CREATE SEQUENCE admin_job_finalize_fault_seq START 1`)
+	require.NoError(t, err)
+	_, err = conn.Exec(ctx, `
+		CREATE FUNCTION admin_job_finalize_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF OLD.status = 'running'
+				AND NEW.status IN ('succeeded', 'failed', 'cancelled', 'interrupted')
+				AND nextval('admin_job_finalize_fault_seq') = 1 THEN
+				RAISE EXCEPTION 'raw transient finalize database fixture';
+			END IF;
+			RETURN NEW;
+		END $$`)
+	require.NoError(t, err)
+	_, err = conn.Exec(ctx, `
+		CREATE TRIGGER admin_job_finalize_fault
+		BEFORE UPDATE ON admin_jobs
+		FOR EACH ROW EXECUTE FUNCTION admin_job_finalize_fault()`)
+	require.NoError(t, err)
 }

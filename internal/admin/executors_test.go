@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,32 +67,41 @@ func TestImportExecutorCancellationPreservesPriorCommittedDiscussion(t *testing.
 			t.Errorf("encode GraphQL response: %v", err)
 		}
 	}))
-	defer github.Close()
+	t.Cleanup(github.Close)
 
 	executor, err := NewImportExecutor(st, "server-only-token", github.URL, "", discardRunnerLog())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	resultCh := make(chan error, 1)
 	job := &store.AdminJob{Kind: "import_giscus", Params: map[string]any{
 		"repo": "owner/repo", "categories": []any{"Announcements"}, "dry_run": false,
 	}}
+	var executeErr error
+	var stopOnce sync.Once
+	stopExecutor := func() error {
+		stopOnce.Do(func() {
+			cancel()
+			select {
+			case executeErr = <-resultCh:
+			case <-time.After(3 * time.Second):
+				t.Error("import executor did not stop after cancellation")
+			}
+		})
+		return executeErr
+	}
+	t.Cleanup(func() { _ = stopExecutor() })
 	go func() {
 		_, executeErr := executor.Execute(ctx, job, ProgressSinkFunc(func(context.Context, map[string]any) error { return nil }))
-		done <- executeErr
+		resultCh <- executeErr
 	}()
 	select {
 	case <-secondStarted:
-		cancel()
 	case <-time.After(3 * time.Second):
 		t.Fatal("second Discussion did not start")
 	}
-	select {
-	case executeErr := <-done:
-		require.Error(t, executeErr)
-		assert.ErrorIs(t, executeErr, context.Canceled)
-	case <-time.After(3 * time.Second):
-		t.Fatal("import executor did not stop after cancellation")
-	}
+	executeErr = stopExecutor()
+	require.Error(t, executeErr)
+	assert.ErrorIs(t, executeErr, context.Canceled)
 	_, err = st.GetPageByKey(context.Background(), "/posts/one")
 	assert.NoError(t, err, "already committed Discussion must remain")
 	_, err = st.GetPageByKey(context.Background(), "/posts/two")

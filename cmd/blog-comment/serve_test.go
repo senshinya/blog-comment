@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/senshinya/blog-comment/internal/config"
+	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
 )
 
@@ -75,39 +77,40 @@ func TestAdminLifecycleRunServeShutdownReleasesRunnerLock(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "server-token")
 	t.Setenv("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql")
 	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- runServe(ctx, nil, io.Discard) }()
-
 	probe := storetest.Open(t)
+	ctx := context.Background()
+	owner, err := probe.UpsertUserFromOAuth(ctx, store.UpsertUserParams{
+		GitHubID: 1, Login: "owner", AvatarURL: "https://example.com/owner.png",
+	})
+	require.NoError(t, err)
+	job, err := probe.CreateAdminJob(ctx, store.CreateAdminJobParams{Kind: "rerender", RequestedBy: owner.ID})
+	require.NoError(t, err)
+	_, err = probe.ClaimAdminJob(ctx)
+	require.NoError(t, err)
+
+	stopServe := startTestServe(t)
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		lock, acquired, err := probe.AcquireAdminRunnerLock(context.Background())
+		got, err := probe.GetAdminJob(ctx, job.ID)
 		require.NoError(t, err)
-		if !acquired {
+		if got.Status == "interrupted" {
 			break
 		}
-		require.NoError(t, lock.Release(context.Background()))
 		select {
 		case <-ticker.C:
 		case <-deadline.C:
-			t.Fatal("serve runner never acquired advisory lock")
+			t.Fatal("serve runner never recovered the inherited job")
 		}
 	}
 
-	cancel()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not finish graceful shutdown")
-	}
-	lock, acquired, err := probe.AcquireAdminRunnerLock(context.Background())
+	require.NoError(t, stopServe())
+	lock, acquired, err := probe.AcquireAdminRunnerLock(ctx)
 	require.NoError(t, err)
 	require.True(t, acquired, "runner advisory lock leaked after shutdown")
+	t.Cleanup(func() { _ = lock.Release(context.Background()) })
 	require.NoError(t, lock.Release(context.Background()))
 }
 
@@ -133,6 +136,7 @@ func TestAdminLifecycleRunServeListenerErrorStopsBackgroundBeforeStoreClose(t *t
 	lock, acquired, lockErr := probe.AcquireAdminRunnerLock(context.Background())
 	require.NoError(t, lockErr)
 	require.True(t, acquired, "listener-error path leaked runner lock")
+	t.Cleanup(func() { _ = lock.Release(context.Background()) })
 	require.NoError(t, lock.Release(context.Background()))
 }
 
@@ -178,4 +182,32 @@ func setServeEnv(t *testing.T, databaseURL string) {
 	for key, value := range env {
 		t.Setenv(key, value)
 	}
+}
+
+func startTestServe(t *testing.T) func() error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	resultCh := make(chan error, 1)
+	var result error
+	var once sync.Once
+	stop := func() error {
+		once.Do(func() {
+			cancel()
+			select {
+			case result = <-resultCh:
+			case <-time.After(5 * time.Second):
+				t.Error("runServe did not finish graceful shutdown")
+			}
+		})
+		return result
+	}
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Errorf("runServe cleanup: %v", err)
+		}
+	})
+	go func() {
+		resultCh <- runServe(ctx, nil, io.Discard)
+	}()
+	return stop
 }
