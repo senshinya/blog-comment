@@ -1,0 +1,185 @@
+package importer_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/importer"
+)
+
+func TestReporterFuncCallsFunctionAndNilIsNoop(t *testing.T) {
+	want := importer.ImportProgress{Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped}
+	var got importer.ImportProgress
+	reporter := importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+		got = progress
+		return nil
+	})
+	require.NoError(t, reporter.ReportImport(context.Background(), want))
+	assert.Equal(t, want, got)
+
+	var nilReporter importer.ReporterFunc
+	require.NoError(t, nilReporter.ReportImport(context.Background(), want))
+}
+
+func TestReporterBufferRetainsFiveHundredMappingsAndCountsOmitted(t *testing.T) {
+	var buffer importer.ImportProgressBuffer
+	const overflow = 37
+	for i := 0; i < importer.MaxImportMappingRecords+overflow; i++ {
+		assert.True(t, buffer.Apply(importer.ImportProgress{
+			Phase:            importer.ImportPhaseMapping,
+			Outcome:          importer.ImportOutcomeMapped,
+			DiscussionNumber: i + 1,
+			Title:            fmt.Sprintf("title-%03d", i),
+			PageKey:          fmt.Sprintf("/posts/%03d", i),
+		}))
+	}
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: "Announcements", Found: 501, Mapped: 501,
+	}))
+	summary := &importer.Summary{Categories: []importer.CategorySummary{{Name: "Announcements", Found: 501, Mapped: 501}}}
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseSummary, Outcome: importer.ImportOutcomeCompleted, Summary: summary,
+	}))
+
+	require.Len(t, buffer.Mappings, importer.MaxImportMappingRecords)
+	assert.Equal(t, 1, buffer.Mappings[0].DiscussionNumber)
+	assert.Equal(t, importer.MaxImportMappingRecords, buffer.Mappings[len(buffer.Mappings)-1].DiscussionNumber)
+	assert.Equal(t, overflow, buffer.Omitted)
+	require.Len(t, buffer.Categories, 1)
+	require.NotNil(t, buffer.Final)
+	require.NotNil(t, buffer.Final.Summary)
+	assert.Equal(t, 501, buffer.Final.Summary.Categories[0].Found)
+
+	summary.Categories[0].Name = "mutated"
+	assert.Equal(t, "Announcements", buffer.Final.Summary.Categories[0].Name, "Apply must retain a deep snapshot")
+	raw, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Less(t, len(raw), importer.MaxImportProgressBytes)
+	assert.Less(t, importer.MaxImportProgressBytes, 65536)
+}
+
+func TestReporterBufferEnforcesJSONBudgetWithWorstCaseUTF8AndStableOrder(t *testing.T) {
+	var buffer importer.ImportProgressBuffer
+	category := strings.Repeat("😀", importer.MaxImportCategoryRunes)
+	title := strings.Repeat("😀", importer.MaxImportTitleRunes)
+	pageKey := strings.Repeat("😀", importer.MaxImportPageKeyRunes)
+	for i := 1; i <= importer.MaxImportMappingRecords; i++ {
+		assert.True(t, buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+			Category: category, DiscussionNumber: i, Title: title, PageKey: pageKey,
+		}))
+		raw, err := json.Marshal(buffer)
+		require.NoError(t, err)
+		assert.Less(t, len(raw), importer.MaxImportProgressBytes)
+	}
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: category, Found: importer.MaxImportMappingRecords, Mapped: importer.MaxImportMappingRecords,
+	}))
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseSummary, Outcome: importer.ImportOutcomeCompleted,
+		Summary: &importer.Summary{Categories: []importer.CategorySummary{{
+			Name: category, Found: importer.MaxImportMappingRecords, Mapped: importer.MaxImportMappingRecords,
+		}}},
+	}))
+
+	raw, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Less(t, len(raw), importer.MaxImportProgressBytes)
+	assert.Less(t, importer.MaxImportProgressBytes, 65536)
+	assert.Equal(t, importer.MaxImportMappingRecords, len(buffer.Mappings)+buffer.Omitted)
+	for index, mapping := range buffer.Mappings {
+		assert.Equal(t, index+1, mapping.DiscussionNumber, "retention must remain a stable prefix")
+	}
+	require.Len(t, buffer.Categories, 1)
+	require.NotNil(t, buffer.Final)
+}
+
+func TestReporterBufferRejectsOversizedCategoryOrFinalWithoutMutation(t *testing.T) {
+	var buffer importer.ImportProgressBuffer
+	for i := 0; ; i++ {
+		before, err := json.Marshal(buffer)
+		require.NoError(t, err)
+		accepted := buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+			Category: strings.Repeat("😀", importer.MaxImportCategoryRunes), Found: i,
+		})
+		if accepted {
+			continue
+		}
+		after, err := json.Marshal(buffer)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "a rejected category must leave the buffer unchanged")
+		break
+	}
+
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	tooManyCategories := make([]importer.CategorySummary, 10_000)
+	for index := range tooManyCategories {
+		tooManyCategories[index].Name = strings.Repeat("😀", importer.MaxImportCategoryRunes)
+	}
+	assert.False(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseSummary, Outcome: importer.ImportOutcomeCompleted,
+		Summary: &importer.Summary{Categories: tooManyCategories},
+	}))
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a rejected final summary must leave the buffer unchanged")
+	assert.Less(t, len(after), importer.MaxImportProgressBytes)
+}
+
+func TestReporterBufferSanitizesAndBoundsPersistedFields(t *testing.T) {
+	invalidUTF8 := string([]byte{'a', 0xff, 'b'})
+	var buffer importer.ImportProgressBuffer
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase:            importer.ImportPhaseMapping,
+		Outcome:          importer.ImportOutcomeSkipped,
+		Category:         "Cat\n\x00\u2028\u2029" + strings.Repeat("界", importer.MaxImportCategoryRunes),
+		DiscussionNumber: 7,
+		Title:            invalidUTF8 + "\x1b" + strings.Repeat("界", importer.MaxImportTitleRunes),
+		PageKey:          "/" + strings.Repeat("界", importer.MaxImportPageKeyRunes),
+	}))
+
+	require.Len(t, buffer.Mappings, 1)
+	got := buffer.Mappings[0]
+	for _, value := range []string{got.Category, got.Title, got.PageKey} {
+		assert.True(t, utf8.ValidString(value))
+		assert.Equal(t, -1, strings.IndexFunc(value, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+		}))
+	}
+	assert.LessOrEqual(t, utf8.RuneCountInString(got.Category), importer.MaxImportCategoryRunes)
+	assert.LessOrEqual(t, utf8.RuneCountInString(got.Title), importer.MaxImportTitleRunes)
+	assert.LessOrEqual(t, utf8.RuneCountInString(got.PageKey), importer.MaxImportPageKeyRunes)
+	assert.Equal(t, strings.Repeat("界", importer.MaxImportTitleRunes),
+		bufferedTitle(t, strings.Repeat("界", importer.MaxImportTitleRunes)))
+}
+
+func TestReporterBufferRejectsUnknownPhaseAndOutcome(t *testing.T) {
+	var buffer importer.ImportProgressBuffer
+	assert.False(t, buffer.Apply(importer.ImportProgress{Phase: "body", Outcome: importer.ImportOutcomeMapped}))
+	assert.False(t, buffer.Apply(importer.ImportProgress{Phase: importer.ImportPhaseMapping, Outcome: "remote error"}))
+	assert.Empty(t, buffer.Mappings)
+	assert.Empty(t, buffer.Categories)
+	assert.Nil(t, buffer.Final)
+}
+
+func bufferedTitle(t *testing.T, title string) string {
+	t.Helper()
+	var buffer importer.ImportProgressBuffer
+	require.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped, Title: title,
+	}))
+	require.Len(t, buffer.Mappings, 1)
+	return buffer.Mappings[0].Title
+}

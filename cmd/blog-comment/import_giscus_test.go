@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/importer"
 )
 
 func TestImportGiscus_FlagAndEnvValidation(t *testing.T) {
@@ -89,10 +91,15 @@ func TestImportGiscus_DryRunAgainstFakeGraphQL(t *testing.T) {
 	var out bytes.Buffer
 	err := run(context.Background(), []string{"import-giscus", "--repo", " senshinya/blog ", "--category", "  Memos  ", "--dry-run"}, &out)
 	require.NoError(t, err)
-	assert.Contains(t, out.String(), `[Memos] #9 "memo/9" → /memos/9`)
-	assert.Contains(t, out.String(), `#10 "junk" → 跳过`)
-	assert.Contains(t, out.String(), "发现 2，映射 1，跳过 1")
-	assert.Contains(t, out.String(), "dry-run")
+	assert.Equal(t, ""+
+		`[Memos] #9 "memo/9" → /memos/9`+"\n"+
+		`[Memos] #10 "junk" → 跳过（标题不符合映射规则）`+"\n"+
+		"导入汇总（dry-run，未写库）：\n"+
+		"  分类 Memos：发现 2，映射 1，跳过 1\n"+
+		"  评论：新增 0，已存在 0\n"+
+		"  用户：新增 0\n"+
+		"  邮箱：public_profile 0，commit 0，未解析 0\n"+
+		"  reaction：新增 0\n", out.String())
 }
 
 func TestImportGiscus_DeduplicatesCategoriesPreservingFirstOrder(t *testing.T) {
@@ -167,14 +174,14 @@ func TestImportGiscus_DeduplicatesCategoriesPreservingFirstOrder(t *testing.T) {
 func TestValidateGraphQLEndpoint(t *testing.T) {
 	t.Run("accepts HTTPS and explicit loopback HTTP", func(t *testing.T) {
 		for _, endpoint := range []string{
-			defaultGraphQLURL,
+			importer.DefaultGitHubGraphQLURL,
 			"https://github.example/api/graphql",
 			"http://localhost:8080/graphql",
 			"http://127.0.0.1:8080/graphql",
 			"http://[::1]:8080/graphql",
 		} {
 			t.Run(endpoint, func(t *testing.T) {
-				actual, err := validateGraphQLEndpoint(endpoint)
+				actual, err := importer.ValidateGraphQLEndpoint(endpoint)
 				require.NoError(t, err)
 				assert.Equal(t, endpoint, actual)
 			})
@@ -197,7 +204,7 @@ func TestValidateGraphQLEndpoint(t *testing.T) {
 			" https://github.example/graphql",
 		} {
 			t.Run(endpoint, func(t *testing.T) {
-				_, err := validateGraphQLEndpoint(endpoint)
+				_, err := importer.ValidateGraphQLEndpoint(endpoint)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "GITHUB_GRAPHQL_URL")
 				assert.NotContains(t, err.Error(), "endpoint-secret")

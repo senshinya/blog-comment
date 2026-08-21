@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,6 +35,8 @@ func TestLoad_ValidWithDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://github.com", cfg.GitHubBaseURL)
 	assert.Equal(t, "https://api.github.com", cfg.GitHubAPIBaseURL)
+	assert.Empty(t, cfg.GitHubToken)
+	assert.Equal(t, "https://api.github.com/graphql", cfg.GitHubGraphQLURL)
 	assert.Equal(t, "https://comment.example.com", cfg.PublicURL, "末尾斜杠应被去掉")
 	assert.Equal(t, int64(12345), cfg.OwnerGitHubID)
 	assert.Equal(t, 587, cfg.SMTP.Port)
@@ -45,6 +48,58 @@ func TestLoad_ValidWithDefaults(t *testing.T) {
 	assert.Equal(t, slog.LevelInfo, cfg.LogLevel)
 	assert.Equal(t, []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}, cfg.TrustedProxies)
 	assert.Empty(t, cfg.OwnerEmail)
+}
+
+func TestLoad_GitHubTokenIsOptionalAndPreservesRawBytes(t *testing.T) {
+	cfg, err := Load(lookupFrom(validEnv()))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.GitHubToken)
+
+	env := validEnv()
+	const token = "github_pat_RAW-value_123"
+	env["GITHUB_TOKEN"] = token
+	cfg, err = Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, token, cfg.GitHubToken)
+}
+
+func TestLoad_GitHubTokenRejectsUnicodeWhitespaceAndControlWithoutEcho(t *testing.T) {
+	for _, token := range []string{
+		"github-secret token",
+		"github-secret\u2003token",
+		"github-secret\ntoken",
+		"github-secret\x00token",
+	} {
+		t.Run(strings.ReplaceAll(token, "github-secret", "secret"), func(t *testing.T) {
+			env := validEnv()
+			env["GITHUB_TOKEN"] = token
+			_, err := Load(lookupFrom(env))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "GITHUB_TOKEN")
+			assert.NotContains(t, err.Error(), "github-secret")
+		})
+	}
+}
+
+func TestLoad_GraphQLEndpointUsesSharedValidationWithoutEcho(t *testing.T) {
+	env := validEnv()
+	env["GITHUB_GRAPHQL_URL"] = "https://github.example/graphql"
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, env["GITHUB_GRAPHQL_URL"], cfg.GitHubGraphQLURL)
+
+	for _, endpoint := range []string{
+		"http://github.example/graphql",
+		" https://github.example/graphql",
+		"https://user:endpoint-secret@github.example/graphql",
+		"https://github.example/graphql?token=endpoint-secret",
+	} {
+		env["GITHUB_GRAPHQL_URL"] = endpoint
+		_, err = Load(lookupFrom(env))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "GITHUB_GRAPHQL_URL")
+		assert.NotContains(t, err.Error(), "endpoint-secret")
+	}
 }
 
 func TestLoad_Overrides(t *testing.T) {

@@ -9,6 +9,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"github.com/senshinya/blog-comment/internal/importer"
 )
 
 type SMTP struct {
@@ -26,6 +29,8 @@ type Config struct {
 	GitHubClientSecret string
 	GitHubBaseURL      string
 	GitHubAPIBaseURL   string
+	GitHubToken        string
+	GitHubGraphQLURL   string
 	SiteOrigin         string
 	PublicURL          string
 	OwnerGitHubID      int64
@@ -123,6 +128,25 @@ func Load(lookup Lookup) (*Config, error) {
 	cfg.GitHubClientSecret = require("GITHUB_CLIENT_SECRET")
 	cfg.GitHubBaseURL = strings.TrimRight(optional("GITHUB_BASE_URL", "https://github.com"), "/")
 	cfg.GitHubAPIBaseURL = strings.TrimRight(optional("GITHUB_API_BASE_URL", "https://api.github.com"), "/")
+	rawGitHubToken, _ := lookup("GITHUB_TOKEN")
+	if rawGitHubToken != "" {
+		if strings.IndexFunc(rawGitHubToken, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}) >= 0 {
+			problem("GITHUB_TOKEN 不能包含空白或控制字符")
+		} else {
+			cfg.GitHubToken = rawGitHubToken
+		}
+	}
+	rawGraphQLURL, _ := lookup("GITHUB_GRAPHQL_URL")
+	if rawGraphQLURL == "" {
+		rawGraphQLURL = importer.DefaultGitHubGraphQLURL
+	}
+	if validated, err := importer.ValidateGraphQLEndpoint(rawGraphQLURL); err != nil {
+		problem("%s", err.Error())
+	} else {
+		cfg.GitHubGraphQLURL = validated
+	}
 
 	cfg.SiteOrigin = requireOrigin("SITE_ORIGIN")
 	cfg.PublicURL = requireOrigin("PUBLIC_URL")

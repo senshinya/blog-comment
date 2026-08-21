@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -392,6 +394,216 @@ func TestImporter_DryRunOnlyMapsInRequestedOrder(t *testing.T) {
 	assert.Equal(t, 0, f.callCount("CommitEmails"), "dry-run must not resolve email")
 	assert.Less(t, strings.Index(out.String(), "[Memos]"), strings.Index(out.String(), "[Announcements]"))
 	assert.Contains(t, sum.String(), "dry-run")
+}
+
+func TestImporter_ReporterEmitsDeterministicOrderAndSummarySnapshot(t *testing.T) {
+	f := defaultFixture()
+	gh := f.server(t)
+	defer gh.Close()
+	var events []importer.ImportProgress
+	im := newImporter(t, nil, gh, nil, io.Discard)
+	im.Reporter = importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+		events = append(events, progress)
+		if progress.Summary != nil {
+			progress.Summary.Categories[0].Name = "mutated by reporter"
+		}
+		return nil
+	})
+
+	sum, err := im.Run(context.Background(), importer.Options{
+		Repo: "senshinya/blog", Categories: []string{"Memos", "Announcements"}, DryRun: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 6)
+	assert.Equal(t, []string{
+		"mapping/mapped/Memos/3",
+		"category/completed/Memos/0",
+		"mapping/mapped/Announcements/1",
+		"mapping/skipped/Announcements/2",
+		"category/completed/Announcements/0",
+		"summary/completed//0",
+	}, progressSignatures(events))
+	assert.Equal(t, "/memos/7", events[0].PageKey)
+	assert.Equal(t, "", events[3].PageKey)
+	assert.Equal(t, 2, events[4].Found)
+	assert.Equal(t, 1, events[4].Mapped)
+	assert.Equal(t, 1, events[4].Skipped)
+	require.NotNil(t, events[5].Summary)
+	assert.Equal(t, "mutated by reporter", events[5].Summary.Categories[0].Name)
+	assert.Equal(t, "Memos", sum.Categories[0].Name, "the reporter must receive a deep copy")
+}
+
+func TestImporter_ReporterErrorsStopAtMappingCategoryAndFinalWithoutLeaking(t *testing.T) {
+	sentinel := errors.New("reporter sentinel")
+	tests := []struct {
+		name       string
+		phase      string
+		wantEvents int
+	}{
+		{name: "mapping", phase: importer.ImportPhaseMapping, wantEvents: 1},
+		{name: "category", phase: importer.ImportPhaseCategory, wantEvents: 2},
+		{name: "final", phase: importer.ImportPhaseSummary, wantEvents: 6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := defaultFixture()
+			gh := f.server(t)
+			defer gh.Close()
+			calls := 0
+			im := newImporter(t, nil, gh, nil, io.Discard)
+			im.Reporter = importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+				calls++
+				if progress.Phase == tt.phase {
+					return &privateReporterFailure{
+						cause:   sentinel,
+						details: fmt.Sprintf("title=%s body=private-body email=private@example.com token=test-token", progress.Title),
+					}
+				}
+				return nil
+			})
+
+			_, err := im.Run(context.Background(), importer.Options{
+				Repo: "senshinya/blog", Categories: []string{"Memos", "Announcements"}, DryRun: true,
+			})
+			require.Error(t, err)
+			assert.ErrorIs(t, err, sentinel)
+			assert.Nil(t, errors.Unwrap(err), "the raw reporter error must not be reachable through Unwrap")
+			var raw *privateReporterFailure
+			assert.False(t, errors.As(err, &raw), "the raw reporter error must not be reachable through As")
+			assert.Equal(t, tt.wantEvents, calls)
+			for _, secret := range []string{"memo/7", "private-body", "private@example.com", "test-token"} {
+				assert.NotContains(t, err.Error(), secret)
+			}
+		})
+	}
+}
+
+type privateReporterFailure struct {
+	cause   error
+	details string
+}
+
+func (e *privateReporterFailure) Error() string { return e.details }
+func (e *privateReporterFailure) Unwrap() error { return e.cause }
+
+func TestImporter_ReporterMappingErrorKeepsPriorCommitAndDoesNotStartCurrentDiscussion(t *testing.T) {
+	st := storetest.Open(t)
+	f := defaultFixture()
+	f.discussions["CAT1"] = onePage(
+		map[string]any{"id": "D1", "number": 1, "title": "/posts/one"},
+		map[string]any{"id": "D2", "number": 2, "title": "/posts/two"},
+	)
+	f.comments["D1"] = []fixturePage[commentNode]{{Nodes: []commentNode{}}}
+	f.comments["D2"] = []fixturePage[commentNode]{{Nodes: []commentNode{}}}
+	f.replies = map[string][]fixturePage[commentNode]{}
+	f.reactions = map[string][]fixturePage[reactionNode]{}
+	gh := f.server(t)
+	defer gh.Close()
+	sentinel := errors.New("stop second mapping")
+	mappingEvents := 0
+	im := newImporter(t, st, gh, nil, io.Discard)
+	im.Reporter = importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+		if progress.Phase == importer.ImportPhaseMapping {
+			mappingEvents++
+			if mappingEvents == 2 {
+				return sentinel
+			}
+		}
+		return nil
+	})
+
+	_, err := im.Run(context.Background(), importer.Options{
+		Repo: "senshinya/blog", Categories: []string{"Announcements"},
+	})
+	require.ErrorIs(t, err, sentinel)
+	var firstPages, secondPages int
+	require.NoError(t, st.QueryRow(context.Background(), `SELECT count(*) FROM pages WHERE key = '/posts/one'`).Scan(&firstPages))
+	require.NoError(t, st.QueryRow(context.Background(), `SELECT count(*) FROM pages WHERE key = '/posts/two'`).Scan(&secondPages))
+	assert.Equal(t, 1, firstPages, "the prior Discussion remains committed")
+	assert.Zero(t, secondPages, "the Discussion whose mapping report failed never starts a transaction")
+}
+
+func TestImporter_ReporterCategoryAndFinalErrorsKeepCompletedDiscussion(t *testing.T) {
+	for _, phase := range []string{importer.ImportPhaseCategory, importer.ImportPhaseSummary} {
+		t.Run(phase, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := pageOnlyFixture()
+			gh := f.server(t)
+			defer gh.Close()
+			sentinel := errors.New("stop after completed Discussion")
+			im := newImporter(t, st, gh, nil, io.Discard)
+			im.Reporter = importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+				if progress.Phase == phase {
+					return sentinel
+				}
+				return nil
+			})
+
+			_, err := im.Run(context.Background(), importer.Options{
+				Repo: "senshinya/blog", Categories: []string{"Announcements"},
+			})
+			require.ErrorIs(t, err, sentinel)
+			var pages int
+			require.NoError(t, st.QueryRow(context.Background(), `SELECT count(*) FROM pages WHERE key = '/posts/hello'`).Scan(&pages))
+			assert.Equal(t, 1, pages, "the completed Discussion remains committed")
+		})
+	}
+}
+
+func TestImporter_ReporterSanitizesBoundsAndExcludesPrivatePayloads(t *testing.T) {
+	category := "Announcements\n\x00\u2028\u2029" + strings.Repeat("界", importer.MaxImportCategoryRunes)
+	f := defaultFixture()
+	f.categories[0]["name"] = category
+	f.discussions["CAT1"] = onePage(map[string]any{
+		"id": "D1", "number": 1,
+		"title": string([]byte{'b', 'a', 'd', 0xff}) + "\n\x1b" + strings.Repeat("界", importer.MaxImportTitleRunes),
+	})
+	gh := f.server(t)
+	defer gh.Close()
+	var events []importer.ImportProgress
+	im := newImporter(t, nil, gh, nil, io.Discard)
+	im.Reporter = importer.ReporterFunc(func(_ context.Context, progress importer.ImportProgress) error {
+		events = append(events, progress)
+		return nil
+	})
+
+	_, err := im.Run(context.Background(), importer.Options{
+		Repo: "senshinya/blog", Categories: []string{category}, DryRun: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	for _, event := range events {
+		serialized := fmt.Sprintf("%+v", event)
+		assert.NotContains(t, serialized, "test-token")
+		assert.NotContains(t, serialized, "a@x.com")
+		assert.NotContains(t, serialized, "**hi**")
+		for _, value := range []string{event.Category, event.Title, event.PageKey} {
+			assert.NotContains(t, value, "\x1b")
+			assert.NotContains(t, value, "\n")
+			assert.NotContains(t, value, "\x00")
+			assert.NotContains(t, value, "\u2028")
+			assert.NotContains(t, value, "\u2029")
+		}
+		if event.Summary != nil {
+			for _, categorySummary := range event.Summary.Categories {
+				assert.NotContains(t, categorySummary.Name, "\n")
+				assert.NotContains(t, categorySummary.Name, "\x00")
+				assert.NotContains(t, categorySummary.Name, "\u2028")
+				assert.NotContains(t, categorySummary.Name, "\u2029")
+			}
+		}
+	}
+	assert.True(t, utf8.ValidString(events[0].Title))
+	assert.LessOrEqual(t, utf8.RuneCountInString(events[0].Category), importer.MaxImportCategoryRunes)
+	assert.LessOrEqual(t, utf8.RuneCountInString(events[0].Title), importer.MaxImportTitleRunes)
+}
+
+func progressSignatures(events []importer.ImportProgress) []string {
+	result := make([]string, 0, len(events))
+	for _, event := range events {
+		result = append(result, fmt.Sprintf("%s/%s/%s/%d", event.Phase, event.Outcome, event.Category, event.DiscussionNumber))
+	}
+	return result
 }
 
 func TestImporter_ReactionOnlyUserIsImportedAndZeroIDMapsToGhost(t *testing.T) {

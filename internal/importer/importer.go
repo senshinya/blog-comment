@@ -25,22 +25,22 @@ type Options struct {
 }
 
 type CategorySummary struct {
-	Name    string
-	Found   int
-	Mapped  int
-	Skipped int
+	Name    string `json:"name"`
+	Found   int    `json:"found"`
+	Mapped  int    `json:"mapped"`
+	Skipped int    `json:"skipped"`
 }
 
 type Summary struct {
-	DryRun           bool
-	Categories       []CategorySummary
-	CommentsNew      int
-	CommentsExisting int
-	UsersNew         int
-	EmailsPublic     int
-	EmailsCommit     int
-	EmailsNone       int
-	ReactionsNew     int
+	DryRun           bool              `json:"dry_run"`
+	Categories       []CategorySummary `json:"categories"`
+	CommentsNew      int               `json:"comments_new"`
+	CommentsExisting int               `json:"comments_existing"`
+	UsersNew         int               `json:"users_new"`
+	EmailsPublic     int               `json:"emails_public"`
+	EmailsCommit     int               `json:"emails_commit"`
+	EmailsNone       int               `json:"emails_none"`
+	ReactionsNew     int               `json:"reactions_new"`
 }
 
 func (s *Summary) String() string {
@@ -63,11 +63,12 @@ func (s *Summary) String() string {
 
 // Importer 把 GitHub Discussions 导入本服务。Store 在 DryRun 时可为 nil。
 type Importer struct {
-	Store *store.Store
-	GQL   *GraphQLClient
-	HTTP  *http.Client
-	Log   *slog.Logger
-	Out   io.Writer
+	Store    *store.Store
+	GQL      *GraphQLClient
+	HTTP     *http.Client
+	Log      *slog.Logger
+	Out      io.Writer
+	Reporter Reporter
 }
 
 type connection[T any] struct {
@@ -296,10 +297,22 @@ func (im *Importer) Run(ctx context.Context, opts Options) (*Summary, error) {
 					if err := writeMapping(out, categoryName, discussion, "跳过（标题不符合映射规则）"); err != nil {
 						return nil, err
 					}
+					if err := reportImport(ctx, im.Reporter, ImportProgress{
+						Phase: ImportPhaseMapping, Outcome: ImportOutcomeSkipped,
+						Category: categoryName, DiscussionNumber: discussion.Number, Title: discussion.Title,
+					}); err != nil {
+						return nil, err
+					}
 					continue
 				}
 				categorySummary.Mapped++
 				if err := writeMapping(out, categoryName, discussion, key); err != nil {
+					return nil, err
+				}
+				if err := reportImport(ctx, im.Reporter, ImportProgress{
+					Phase: ImportPhaseMapping, Outcome: ImportOutcomeMapped,
+					Category: categoryName, DiscussionNumber: discussion.Number, Title: discussion.Title, PageKey: key,
+				}); err != nil {
 					return nil, err
 				}
 				if opts.DryRun {
@@ -315,6 +328,18 @@ func (im *Importer) Run(ctx context.Context, opts Options) (*Summary, error) {
 			return nil, err
 		}
 		state.sum.Categories = append(state.sum.Categories, categorySummary)
+		if err := reportImport(ctx, im.Reporter, ImportProgress{
+			Phase: ImportPhaseCategory, Outcome: ImportOutcomeCompleted,
+			Category: categorySummary.Name, Found: categorySummary.Found,
+			Mapped: categorySummary.Mapped, Skipped: categorySummary.Skipped,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := reportImport(ctx, im.Reporter, ImportProgress{
+		Phase: ImportPhaseSummary, Outcome: ImportOutcomeCompleted, Summary: state.sum,
+	}); err != nil {
+		return nil, err
 	}
 	return state.sum, nil
 }
