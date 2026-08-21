@@ -94,6 +94,23 @@ func TestCreate_Validation(t *testing.T) {
 	}
 }
 
+func TestNormalizeBody_Boundaries(t *testing.T) {
+	want := strings.Repeat("界", comment.MaxBodyChars)
+	got, err := comment.NormalizeBody(" \n" + want + "\t ")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	for _, raw := range []string{" \t\n ", strings.Repeat("界", comment.MaxBodyChars+1)} {
+		got, err := comment.NormalizeBody(raw)
+		assert.Empty(t, got)
+		var validation *apperr.Validation
+		require.ErrorAs(t, err, &validation)
+		assert.Equal(t, "body_md", validation.Field)
+		assert.Less(t, len(err.Error()), 100, "validation errors must be bounded and content-free")
+		assert.NotContains(t, err.Error(), raw)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestCreate_ParentRules(t *testing.T) {

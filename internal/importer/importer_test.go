@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/importer"
 	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
@@ -489,6 +491,70 @@ func TestImporter_UnknownReactionOnlyUserIsNotResolvedOrCounted(t *testing.T) {
 	assert.Zero(t, f.callCount("CommitEmails"))
 }
 
+func TestImporter_RejectsInvalidBodiesBeforeDiscussionTransaction(t *testing.T) {
+	const marker = "LEAK_SENTINEL"
+	tooLong := marker + strings.Repeat("界", comment.MaxBodyChars+1-len([]rune(marker)))
+	tests := []struct {
+		name      string
+		rootBody  string
+		replyBody *string
+	}{
+		{name: "blank root comment", rootBody: " \t\n "},
+		{name: "oversized reply", rootBody: "valid root", replyBody: &tooLong},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := defaultFixture()
+			f.discussions["CAT1"] = onePage(map[string]any{"id": "D1", "number": 1, "title": "/posts/body"})
+			f.comments["D1"] = onePage(commentNode{ID: "C-body", Body: tt.rootBody, CreatedAt: t0, Author: alice})
+			f.replies = map[string][]fixturePage[commentNode]{}
+			if tt.replyBody != nil {
+				f.replies["C-body"] = onePage(commentNode{ID: "R-body", Body: *tt.replyBody, CreatedAt: t0, Author: bob})
+			}
+			f.reactions = map[string][]fixturePage[reactionNode]{}
+			gh := f.server(t)
+			defer gh.Close()
+			im := newImporter(t, st, gh, nil, io.Discard)
+
+			_, err := im.Run(context.Background(), importer.Options{Repo: "senshinya/blog", Categories: []string{"Announcements"}})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "body_md")
+			assert.Less(t, len(err.Error()), 200)
+			assert.NotContains(t, err.Error(), marker)
+
+			for _, table := range []string{"pages", "users", "comments", "reactions", "email_outbox"} {
+				var count int
+				require.NoError(t, st.QueryRow(context.Background(), `SELECT count(*) FROM `+table).Scan(&count))
+				assert.Zero(t, count, table+" must not be written for an invalid Discussion")
+			}
+		})
+	}
+}
+
+func TestImporter_AcceptsAndTrimsTenThousandRuneReply(t *testing.T) {
+	st := storetest.Open(t)
+	want := strings.Repeat("界", comment.MaxBodyChars)
+	f := defaultFixture()
+	f.discussions["CAT1"] = onePage(map[string]any{"id": "D1", "number": 1, "title": "/posts/body"})
+	f.comments["D1"] = onePage(commentNode{ID: "C-body", Body: "root", CreatedAt: t0, Author: alice})
+	f.replies = map[string][]fixturePage[commentNode]{
+		"C-body": onePage(commentNode{ID: "R-body", Body: " \n" + want + "\t ", CreatedAt: t0, Author: bob}),
+	}
+	f.reactions = map[string][]fixturePage[reactionNode]{}
+	gh := f.server(t)
+	defer gh.Close()
+	im := newImporter(t, st, gh, nil, io.Discard)
+
+	sum, err := im.Run(context.Background(), importer.Options{Repo: "senshinya/blog", Categories: []string{"Announcements"}})
+	require.NoError(t, err)
+	assert.Equal(t, 2, sum.CommentsNew)
+	reply, err := st.GetCommentByNodeID(context.Background(), "R-body")
+	require.NoError(t, err)
+	assert.Equal(t, want, reply.BodyMD)
+	assert.Contains(t, reply.BodyHTML, want[:30])
+}
+
 func TestImporter_PaginationRejectsMissingOrRepeatedCursor(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -584,6 +650,216 @@ func TestImporter_ValidationAndNilDependencies(t *testing.T) {
 	_, err := im.Run(context.Background(), importer.Options{Repo: "senshinya/blog", Categories: []string{"Nope"}, DryRun: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Nope")
+}
+
+func TestImporter_ValidatesSiteOriginEarlyIncludingDryRun(t *testing.T) {
+	f := defaultFixture()
+	gh := f.server(t)
+	defer gh.Close()
+	invalid := []string{
+		"/relative",
+		"ftp://example.com",
+		"https://",
+		"https://user:secret@example.com",
+		"https://example.com/path",
+		"https://example.com//",
+		"https://example.com?query=1",
+		"https://example.com/?",
+		"https://example.com#fragment",
+		"https://example.com:0",
+		"https://example.com:65536",
+		"https://example.com:",
+		"https://example.com:not-a-port",
+	}
+	for _, origin := range invalid {
+		t.Run(origin, func(t *testing.T) {
+			before := f.callCount("Categories")
+			im := newImporter(t, nil, gh, http.DefaultClient, io.Discard)
+			_, err := im.Run(context.Background(), importer.Options{
+				Repo: "senshinya/blog", Categories: []string{"Announcements"}, DryRun: true, SiteOrigin: origin,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "SiteOrigin")
+			assert.NotContains(t, err.Error(), "secret")
+			assert.Equal(t, before, f.callCount("Categories"), "invalid origins fail before GraphQL")
+		})
+	}
+
+	im := newImporter(t, nil, gh, nil, io.Discard)
+	_, err := im.Run(context.Background(), importer.Options{
+		Repo: "senshinya/blog", Categories: []string{"Announcements"}, DryRun: true, SiteOrigin: "https://example.com/",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP")
+}
+
+func TestImporter_SiteTitleRedirectPolicy(t *testing.T) {
+	t.Run("same origin redirect is allowed and caller policy is preserved", func(t *testing.T) {
+		st := storetest.Open(t)
+		f := pageOnlyFixture()
+		gh := f.server(t)
+		defer gh.Close()
+		site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/posts/hello":
+				http.Redirect(w, r, "/title", http.StatusFound)
+			case "/title":
+				_, _ = io.WriteString(w, `<meta property="og:title" content="Redirected title">`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer site.Close()
+		client := site.Client()
+		var policyCalls atomic.Int32
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			policyCalls.Add(1)
+			return nil
+		}
+		require.Zero(t, client.Timeout)
+		im := newImporter(t, st, gh, client, io.Discard)
+
+		_, err := im.Run(context.Background(), importer.Options{
+			Repo: "senshinya/blog", Categories: []string{"Announcements"}, SiteOrigin: site.URL,
+		})
+		require.NoError(t, err)
+		page, err := st.GetPageByKey(context.Background(), "/posts/hello")
+		require.NoError(t, err)
+		assert.Equal(t, "Redirected title", page.Title)
+		assert.Equal(t, int32(1), policyCalls.Load())
+		assert.Zero(t, client.Timeout, "the caller's shared client must not be mutated")
+	})
+
+	t.Run("cross origin redirect is blocked before contacting target", func(t *testing.T) {
+		st := storetest.Open(t)
+		f := pageOnlyFixture()
+		gh := f.server(t)
+		defer gh.Close()
+		var targetCalls atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetCalls.Add(1)
+			_, _ = io.WriteString(w, `<meta property="og:title" content="must not be fetched">`)
+		}))
+		defer target.Close()
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/private", http.StatusFound)
+		}))
+		defer source.Close()
+		im := newImporter(t, st, gh, source.Client(), io.Discard)
+
+		_, err := im.Run(context.Background(), importer.Options{
+			Repo: "senshinya/blog", Categories: []string{"Announcements"}, SiteOrigin: source.URL,
+		})
+		require.NoError(t, err, "blocked title redirects keep the import running with an empty title")
+		assert.Zero(t, targetCalls.Load())
+		page, err := st.GetPageByKey(context.Background(), "/posts/hello")
+		require.NoError(t, err)
+		assert.Empty(t, page.Title)
+	})
+
+	t.Run("https to http downgrade is blocked before contacting target", func(t *testing.T) {
+		st := storetest.Open(t)
+		f := pageOnlyFixture()
+		gh := f.server(t)
+		defer gh.Close()
+		var targetCalls atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+		source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/downgrade", http.StatusFound)
+		}))
+		defer source.Close()
+		im := newImporter(t, st, gh, source.Client(), io.Discard)
+
+		_, err := im.Run(context.Background(), importer.Options{
+			Repo: "senshinya/blog", Categories: []string{"Announcements"}, SiteOrigin: source.URL,
+		})
+		require.NoError(t, err)
+		assert.Zero(t, targetCalls.Load())
+	})
+
+	t.Run("hostname case and explicit default port are the same origin", func(t *testing.T) {
+		st := storetest.Open(t)
+		f := pageOnlyFixture()
+		gh := f.server(t)
+		defer gh.Close()
+		var siteCalls atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			siteCalls.Add(1)
+			if req.URL.Path == "/posts/hello" {
+				return redirectResponse(req, "http://example.TEST:80/title"), nil
+			}
+			return htmlResponse(req, "Equivalent origin"), nil
+		})}
+		im := newImporter(t, st, gh, client, io.Discard)
+
+		_, err := im.Run(context.Background(), importer.Options{
+			Repo: "senshinya/blog", Categories: []string{"Announcements"}, SiteOrigin: "HTTP://EXAMPLE.test",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(2), siteCalls.Load())
+		page, err := st.GetPageByKey(context.Background(), "/posts/hello")
+		require.NoError(t, err)
+		assert.Equal(t, "Equivalent origin", page.Title)
+	})
+
+	t.Run("zero timeout gets a finite fallback and default redirect cap", func(t *testing.T) {
+		st := storetest.Open(t)
+		f := pageOnlyFixture()
+		gh := f.server(t)
+		defer gh.Close()
+		var siteCalls atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			siteCalls.Add(1)
+			deadline, ok := req.Context().Deadline()
+			assert.True(t, ok, "the cloned client must install a finite timeout")
+			if ok {
+				assert.Positive(t, time.Until(deadline))
+				assert.LessOrEqual(t, time.Until(deadline), 10*time.Second)
+			}
+			return redirectResponse(req, "/loop"), nil
+		})}
+		im := newImporter(t, st, gh, client, io.Discard)
+
+		_, err := im.Run(context.Background(), importer.Options{
+			Repo: "senshinya/blog", Categories: []string{"Announcements"}, SiteOrigin: "http://example.test",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(10), siteCalls.Load())
+		assert.Zero(t, client.Timeout, "the fallback applies only to the clone")
+	})
+}
+
+func redirectResponse(req *http.Request, location string) *http.Response {
+	header := make(http.Header)
+	header.Set("Location", location)
+	return &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    req,
+	}
+}
+
+func htmlResponse(req *http.Request, title string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`<meta property="og:title" content="` + title + `">`)),
+		Request:    req,
+	}
+}
+
+func pageOnlyFixture() *fixture {
+	f := defaultFixture()
+	f.discussions["CAT1"] = onePage(map[string]any{"id": "D1", "number": 1, "title": "/posts/hello"})
+	f.comments["D1"] = []fixturePage[commentNode]{{Nodes: []commentNode{}}}
+	f.replies = map[string][]fixturePage[commentNode]{}
+	f.reactions = map[string][]fixturePage[reactionNode]{}
+	return f
 }
 
 func TestImporter_OutputErrorsBeforeWritingAndSanitizesControlCharacters(t *testing.T) {

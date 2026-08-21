@@ -67,7 +67,8 @@ type CreateParams struct {
 	BodyMD   string
 }
 
-func validateBody(raw string) (string, error) {
+// NormalizeBody trims a comment body and enforces the canonical body_md rune limit.
+func NormalizeBody(raw string) (string, error) {
 	body := strings.TrimSpace(raw)
 	n := utf8.RuneCountInString(body)
 	if n == 0 {
@@ -103,7 +104,7 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	if err != nil {
 		return nil, err
 	}
-	body, err := validateBody(p.BodyMD)
+	body, err := NormalizeBody(p.BodyMD)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ func (s *Service) Edit(ctx context.Context, v *auth.Viewer, id int64, bodyMD str
 	if v.Banned() {
 		return nil, apperr.ErrBanned
 	}
-	body, err := validateBody(bodyMD)
+	body, err := NormalizeBody(bodyMD)
 	if err != nil {
 		return nil, err
 	}

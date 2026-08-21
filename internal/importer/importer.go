@@ -7,9 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	commentdomain "github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/markdown"
 	"github.com/senshinya/blog-comment/internal/store"
 )
@@ -102,6 +105,8 @@ type commentData struct {
 	ghComment
 	Replies   []commentData
 	Reactions []ghReaction
+	BodyMD    string
+	BodyHTML  string
 }
 
 type discussionData struct {
@@ -112,11 +117,12 @@ type discussionData struct {
 }
 
 type runState struct {
-	opts      Options
-	sum       *Summary
-	resolver  *emailResolver
-	userIDs   map[int64]int64
-	emailSeen map[int64]bool
+	sum        *Summary
+	resolver   *emailResolver
+	userIDs    map[int64]int64
+	emailSeen  map[int64]bool
+	siteOrigin string
+	siteHTTP   *http.Client
 }
 
 type importDelta struct {
@@ -125,6 +131,86 @@ type importDelta struct {
 	usersNew         int
 	reactionsNew     int
 	userIDs          map[int64]int64
+}
+
+const siteHTTPFallbackTimeout = 10 * time.Second
+
+type originIdentity struct {
+	scheme   string
+	hostname string
+	port     string
+}
+
+func prepareSiteHTTP(rawOrigin string, client *http.Client) (string, *http.Client, error) {
+	if rawOrigin == "" {
+		return "", nil, nil
+	}
+	originURL, err := url.Parse(rawOrigin)
+	if err != nil || strings.TrimSpace(rawOrigin) != rawOrigin || originURL.Opaque != "" ||
+		originURL.User != nil || originURL.Host == "" || originURL.Hostname() == "" ||
+		(originURL.Scheme != "http" && originURL.Scheme != "https") ||
+		(originURL.EscapedPath() != "" && originURL.EscapedPath() != "/") ||
+		originURL.RawQuery != "" || originURL.ForceQuery || originURL.Fragment != "" ||
+		strings.Contains(rawOrigin, "#") || strings.HasSuffix(originURL.Host, ":") {
+		return "", nil, errors.New("SiteOrigin 必须是无凭据、路径、查询和片段的绝对 http(s) origin")
+	}
+	allowedOrigin, ok := effectiveOrigin(originURL)
+	if !ok {
+		return "", nil, errors.New("SiteOrigin 包含无效端口")
+	}
+	if client == nil {
+		return "", nil, errors.New("配置 SiteOrigin 时需要 HTTP 客户端")
+	}
+
+	cloned := *client
+	if cloned.Timeout <= 0 {
+		cloned.Timeout = siteHTTPFallbackTimeout
+	}
+	callerRedirectPolicy := cloned.CheckRedirect
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		redirectOrigin, valid := effectiveOrigin(req.URL)
+		if !valid || redirectOrigin != allowedOrigin {
+			return errors.New("页面标题抓取拒绝跨 origin 重定向")
+		}
+		if callerRedirectPolicy != nil {
+			return callerRedirectPolicy(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	canonicalOrigin := strings.ToLower(originURL.Scheme) + "://" + originURL.Host
+	return canonicalOrigin, &cloned, nil
+}
+
+func effectiveOrigin(value *url.URL) (originIdentity, bool) {
+	if value == nil {
+		return originIdentity{}, false
+	}
+	scheme := strings.ToLower(value.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return originIdentity{}, false
+	}
+	hostname := strings.ToLower(value.Hostname())
+	if hostname == "" {
+		return originIdentity{}, false
+	}
+	port := value.Port()
+	if port == "" {
+		if scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	} else {
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return originIdentity{}, false
+		}
+		port = strconv.Itoa(portNumber)
+	}
+	return originIdentity{scheme: scheme, hostname: hostname, port: port}, true
 }
 
 func splitRepo(repo string) (string, string, error) {
@@ -153,6 +239,10 @@ func (im *Importer) Run(ctx context.Context, opts Options) (*Summary, error) {
 	if !opts.DryRun && im.Store == nil {
 		return nil, errors.New("非 dry-run 需要 database 连接")
 	}
+	siteOrigin, siteHTTP, err := prepareSiteHTTP(opts.SiteOrigin, im.HTTP)
+	if err != nil {
+		return nil, err
+	}
 
 	logger := im.Log
 	if logger == nil {
@@ -163,10 +253,11 @@ func (im *Importer) Run(ctx context.Context, opts Options) (*Summary, error) {
 		out = io.Discard
 	}
 	state := &runState{
-		opts:     opts,
-		sum:      &Summary{DryRun: opts.DryRun},
-		resolver: newEmailResolver(im.GQL, logger),
-		userIDs:  make(map[int64]int64),
+		sum:        &Summary{DryRun: opts.DryRun},
+		resolver:   newEmailResolver(im.GQL, logger),
+		userIDs:    make(map[int64]int64),
+		siteOrigin: siteOrigin,
+		siteHTTP:   siteHTTP,
 	}
 
 	categoryIDs, err := im.categoryIDs(ctx, owner, name, opts.Categories)
@@ -330,8 +421,11 @@ func (im *Importer) importDiscussion(ctx context.Context, state *runState, discu
 	if err != nil {
 		return err
 	}
-	if state.opts.SiteOrigin != "" && im.HTTP != nil {
-		data.Title = FetchOGTitle(ctx, im.HTTP, strings.TrimRight(state.opts.SiteOrigin, "/")+key)
+	if err := prepareDiscussionBodies(data); err != nil {
+		return err
+	}
+	if state.siteOrigin != "" {
+		data.Title = FetchOGTitle(ctx, state.siteHTTP, state.siteOrigin+key)
 	}
 
 	params := make(map[int64]store.ImportUserParams)
@@ -398,10 +492,6 @@ func (im *Importer) importDiscussion(ctx context.Context, state *runState, discu
 			if err != nil {
 				return nil, err
 			}
-			bodyHTML, err := markdown.Render(comment.Body)
-			if err != nil {
-				return nil, fmt.Errorf("渲染 comment node 失败: %w", err)
-			}
 			nodeID := comment.ID
 			createdAt := comment.CreatedAt
 			stored, inserted, err := tx.InsertCommentIfAbsent(ctx, store.InsertCommentParams{
@@ -409,8 +499,8 @@ func (im *Importer) importDiscussion(ctx context.Context, state *runState, discu
 				ParentID:     parentID,
 				UserID:       userID,
 				Depth:        depth,
-				BodyMD:       comment.Body,
-				BodyHTML:     bodyHTML,
+				BodyMD:       comment.BodyMD,
+				BodyHTML:     comment.BodyHTML,
 				CreatedAt:    &createdAt,
 				EditedAt:     comment.LastEditedAt,
 				GitHubNodeID: &nodeID,
@@ -456,6 +546,33 @@ func (im *Importer) importDiscussion(ctx context.Context, state *runState, discu
 	state.sum.CommentsExisting += delta.commentsExisting
 	state.sum.UsersNew += delta.usersNew
 	state.sum.ReactionsNew += delta.reactionsNew
+	return nil
+}
+
+func prepareDiscussionBodies(discussion *discussionData) error {
+	prepare := func(data *commentData) error {
+		body, err := commentdomain.NormalizeBody(data.Body)
+		if err != nil {
+			return fmt.Errorf("导入评论正文不合法: %w", err)
+		}
+		bodyHTML, err := markdown.Render(body)
+		if err != nil {
+			return fmt.Errorf("渲染导入评论 Markdown: %w", err)
+		}
+		data.BodyMD = body
+		data.BodyHTML = bodyHTML
+		return nil
+	}
+	for i := range discussion.Comments {
+		if err := prepare(&discussion.Comments[i]); err != nil {
+			return err
+		}
+		for j := range discussion.Comments[i].Replies {
+			if err := prepare(&discussion.Comments[i].Replies[j]); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
