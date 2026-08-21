@@ -23,6 +23,22 @@ func TestBuildNotify(t *testing.T) {
 	assert.NotPanics(t, n.Wake, "Notifier 的 Wake 已接到 worker")
 }
 
+func TestGitHubConfigUsesPublicOwnerContract(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{
+		GitHubClientID: "client", GitHubClientSecret: "secret",
+		GitHubBaseURL: "https://github.example.com", GitHubAPIBaseURL: "https://api.github.example.com",
+		PublicURL: "https://comments.example.com", SiteOrigin: "https://blog.example.com",
+		SessionSecret: []byte("0123456789abcdef0123456789abcdef"), CookieSecure: true,
+		OwnerGitHubID: 987654,
+	}
+
+	got := githubConfig(cfg, log)
+	assert.Equal(t, cfg.PublicURL, got.PublicURL)
+	assert.Equal(t, cfg.OwnerGitHubID, got.OwnerGitHubID)
+	assert.Same(t, log, got.Logger)
+}
+
 func TestRunServe_DatabaseErrorDoesNotLeakConfiguration(t *testing.T) {
 	const secret = "serve-database-secret"
 	setServeEnv(t, "postgres://db.example.invalid/blog?connect_timeout="+secret)

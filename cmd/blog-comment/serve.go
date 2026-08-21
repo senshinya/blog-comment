@@ -28,6 +28,15 @@ func buildNotify(cfg *config.Config, st *store.Store, log *slog.Logger) (*notify
 	return notifier, worker
 }
 
+func githubConfig(cfg *config.Config, log *slog.Logger) auth.GitHubConfig {
+	return auth.GitHubConfig{
+		ClientID: cfg.GitHubClientID, ClientSecret: cfg.GitHubClientSecret,
+		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
+		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, OwnerGitHubID: cfg.OwnerGitHubID,
+		Secret: cfg.SessionSecret, CookieSecure: cfg.CookieSecure, Logger: log,
+	}
+}
+
 func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	cfg, err := config.FromEnv()
 	if err != nil {
@@ -48,12 +57,7 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	}
 
 	sessions := auth.NewSessions(st, cfg.CookieSecure, cfg.OwnerGitHubID)
-	gh := auth.NewGitHub(auth.GitHubConfig{
-		ClientID: cfg.GitHubClientID, ClientSecret: cfg.GitHubClientSecret,
-		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
-		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin,
-		Secret: cfg.SessionSecret, CookieSecure: cfg.CookieSecure,
-	}, st, sessions)
+	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
 	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)
 	router := httpapi.NewRouter(httpapi.Deps{

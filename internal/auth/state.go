@@ -10,11 +10,19 @@ import (
 	"time"
 )
 
+type oauthPurpose string
+
+const (
+	purposeComment oauthPurpose = "comment"
+	purposeAdmin   oauthPurpose = "admin"
+)
+
 // oauthState 放在签名 cookie 里，随 OAuth 往返。
 type oauthState struct {
-	State    string `json:"s"`
-	ReturnTo string `json:"r"`
-	Exp      int64  `json:"e"`
+	State    string       `json:"s"`
+	ReturnTo string       `json:"r"`
+	Exp      int64        `json:"e"`
+	Purpose  oauthPurpose `json:"p,omitempty"`
 }
 
 // stateKey 从 SESSION_SECRET 派生专用密钥，和别的签名用途隔离。
@@ -59,6 +67,13 @@ func verifyState(secret []byte, cookie string, now time.Time) (*oauthState, erro
 	}
 	if now.Unix() > st.Exp {
 		return nil, errors.New("state 已过期")
+	}
+	switch st.Purpose {
+	case "":
+		st.Purpose = purposeComment
+	case purposeComment, purposeAdmin:
+	default:
+		return nil, errors.New("state purpose 无效")
 	}
 	return &st, nil
 }

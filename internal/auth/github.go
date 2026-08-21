@@ -30,30 +30,39 @@ const (
 )
 
 type GitHubConfig struct {
-	ClientID     string
-	ClientSecret string
-	BaseURL      string // 默认 https://github.com；测试指向伪造服务
-	APIBaseURL   string // 默认 https://api.github.com
-	PublicURL    string
-	SiteOrigin   string
-	Secret       []byte
-	CookieSecure bool
+	ClientID      string
+	ClientSecret  string
+	BaseURL       string // 默认 https://github.com；测试指向伪造服务
+	APIBaseURL    string // 默认 https://api.github.com
+	PublicURL     string
+	SiteOrigin    string
+	OwnerGitHubID int64
+	Secret        []byte
+	CookieSecure  bool
+	Logger        *slog.Logger
 }
 
 type GitHub struct {
-	oauth      *oauth2.Config
-	apiBase    string
-	siteOrigin string
-	secret     []byte
-	secure     bool
-	sessions   *Sessions
-	store      *store.Store
-	limiter    *ratelimit.Limiter
-	Client     *http.Client
-	Now        func() time.Time
+	oauth         *oauth2.Config
+	apiBase       string
+	publicURL     string
+	siteOrigin    string
+	ownerGitHubID int64
+	secret        []byte
+	secure        bool
+	sessions      *Sessions
+	store         *store.Store
+	limiter       *ratelimit.Limiter
+	logger        *slog.Logger
+	Client        *http.Client
+	Now           func() time.Time
 }
 
 func NewGitHub(cfg GitHubConfig, st *store.Store, sessions *Sessions) *GitHub {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &GitHub{
 		oauth: &oauth2.Config{
 			ClientID:     cfg.ClientID,
@@ -65,15 +74,18 @@ func NewGitHub(cfg GitHubConfig, st *store.Store, sessions *Sessions) *GitHub {
 				TokenURL: cfg.BaseURL + "/login/oauth/access_token",
 			},
 		},
-		apiBase:    cfg.APIBaseURL,
-		siteOrigin: cfg.SiteOrigin,
-		secret:     cfg.Secret,
-		secure:     cfg.CookieSecure,
-		sessions:   sessions,
-		store:      st,
-		limiter:    ratelimit.New(10, time.Minute),
-		Client:     &http.Client{Timeout: 10 * time.Second},
-		Now:        time.Now,
+		apiBase:       cfg.APIBaseURL,
+		publicURL:     cfg.PublicURL,
+		siteOrigin:    cfg.SiteOrigin,
+		ownerGitHubID: cfg.OwnerGitHubID,
+		secret:        cfg.Secret,
+		secure:        cfg.CookieSecure,
+		sessions:      sessions,
+		store:         st,
+		limiter:       ratelimit.New(10, time.Minute),
+		logger:        logger,
+		Client:        &http.Client{Timeout: 10 * time.Second},
+		Now:           time.Now,
 	}
 }
 
@@ -87,6 +99,15 @@ func (g *GitHub) safeReturnTo(raw string) string {
 
 // Login 处理 GET /auth/github/login?return_to=
 func (g *GitHub) Login(c *gin.Context) {
+	g.login(c, purposeComment, g.safeReturnTo(c.Query("return_to")))
+}
+
+// AdminLogin 处理 GET /admin/login；管理登录只返回固定的同源管理入口。
+func (g *GitHub) AdminLogin(c *gin.Context) {
+	g.login(c, purposeAdmin, g.publicURL+"/admin")
+}
+
+func (g *GitHub) login(c *gin.Context, purpose oauthPurpose, returnTo string) {
 	if ok, wait := g.limiter.Allow(c.ClientIP()); !ok {
 		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"code": "rate_limited", "message": "登录请求过于频繁"}})
@@ -100,8 +121,9 @@ func (g *GitHub) Login(c *gin.Context) {
 	state := hex.EncodeToString(buf)
 	signed, err := signState(g.secret, oauthState{
 		State:    state,
-		ReturnTo: g.safeReturnTo(c.Query("return_to")),
+		ReturnTo: returnTo,
 		Exp:      g.Now().Add(stateTTL).Unix(),
+		Purpose:  purpose,
 	})
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "签名 state 失败"}})
@@ -126,48 +148,59 @@ func (g *GitHub) setStateCookie(c *gin.Context, value string, maxAge int) {
 // Callback 处理 GET /auth/github/callback?code=&state=
 func (g *GitHub) Callback(c *gin.Context) {
 	returnTo := g.siteOrigin + "/"
-	fail := func(reason string, err error) {
-		slog.Warn("GitHub 登录失败", "reason", reason, "err", err)
+	purpose := purposeComment
+	fail := func(reason, class string) {
+		g.logger.Warn("GitHub 登录失败", "reason", reason, "class", class)
+		if purpose == purposeAdmin {
+			c.Redirect(http.StatusSeeOther, g.publicURL+"/admin/access-denied")
+			return
+		}
 		c.Redirect(http.StatusSeeOther, withQuery(returnTo, "comment_login", "failed"))
 	}
 
 	cookie, err := c.Cookie(stateCookieName)
 	if err != nil || cookie == "" {
-		fail("缺少 state cookie", err)
+		fail("缺少 state cookie", "state_missing")
 		return
 	}
 	g.setStateCookie(c, "", -1)
 
 	st, err := verifyState(g.secret, cookie, g.Now())
 	if err != nil {
-		fail("state 校验失败", err)
+		fail("state 校验失败", "state_invalid")
 		return
 	}
 	returnTo = st.ReturnTo
+	purpose = st.Purpose
 	if c.Query("state") != st.State {
-		fail("state 不匹配", nil)
+		fail("state 不匹配", "state_mismatch")
 		return
 	}
 	code := c.Query("code")
 	if code == "" {
-		fail("缺少 code", nil)
+		fail("缺少 code", "code_missing")
 		return
 	}
 
 	ctx := context.WithValue(c.Request.Context(), oauth2.HTTPClient, g.Client)
 	tok, err := g.oauth.Exchange(ctx, code)
 	if err != nil {
-		fail("换取 token 失败", err)
+		fail("换取 token 失败", "token_exchange")
 		return
 	}
 	gu, err := g.fetchUser(ctx, tok.AccessToken)
 	if err != nil {
-		fail("读取用户资料失败", err)
+		fail("读取用户资料失败", "user_fetch")
+		return
+	}
+	if purpose == purposeAdmin && gu.ID != g.ownerGitHubID {
+		g.logger.Warn("GitHub 管理登录被拒绝", "reason", "非站长账户", "class", "owner_mismatch")
+		c.Redirect(http.StatusSeeOther, g.publicURL+"/admin/access-denied")
 		return
 	}
 	email, err := g.fetchPrimaryEmail(ctx, tok.AccessToken)
 	if err != nil {
-		slog.Warn("读取 GitHub 邮箱失败，继续登录", "err", err)
+		g.logger.Warn("读取 GitHub 邮箱失败，继续登录", "reason", "邮箱接口不可用", "class", "email_fetch")
 	}
 
 	name := ""
@@ -178,11 +211,11 @@ func (g *GitHub) Callback(c *gin.Context) {
 		GitHubID: gu.ID, Login: gu.Login, Name: name, AvatarURL: gu.AvatarURL, Email: email,
 	})
 	if err != nil {
-		fail("写入用户失败", err)
+		fail("写入用户失败", "user_upsert")
 		return
 	}
 	if err := g.sessions.Issue(c, user.ID); err != nil {
-		fail("创建会话失败", err)
+		fail("创建会话失败", "session_issue")
 		return
 	}
 	c.Redirect(http.StatusSeeOther, returnTo)
