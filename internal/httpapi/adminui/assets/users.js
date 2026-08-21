@@ -7,10 +7,12 @@ const more = document.querySelector("[data-load-more]");
 const count = document.querySelector("[data-result-count]");
 let cursor = 0;
 let loading = false;
+let appliedFilters = null;
+let pendingLoad = null;
 
-function values() {
+function filterValues() {
   const data = new FormData(form);
-  return { search: String(data.get("search") || "").trim(), state: String(data.get("state") || ""), before_id: cursor, limit: 50 };
+  return { search: String(data.get("search") || "").trim(), state: String(data.get("state") || "") };
 }
 
 function validate(query) {
@@ -62,10 +64,17 @@ function userRecord(item) {
   return article;
 }
 
-async function load({ append = false } = {}) {
-  if (loading) return;
-  const query = values();
-  if (!validate(query)) return;
+async function load({ append = false, reuseApplied = false, preparedFilters = null } = {}) {
+  const reuseFilters = (append || reuseApplied) && appliedFilters;
+  const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());
+  if (!preparedFilters && !reuseFilters && !validate(filters)) return;
+  if (loading) {
+    if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };
+    return;
+  }
+  if (!append) { cursor = 0; more.hidden = true; }
+  if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
+  const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true;
   list.setAttribute("aria-busy", "true");
   const control = append ? more : form.querySelector('button[type="submit"]');
@@ -84,10 +93,13 @@ async function load({ append = false } = {}) {
     toast(errorMessage(error), "danger");
   } finally {
     loading = false; list.removeAttribute("aria-busy"); setBusy(control, false);
+    const next = pendingLoad;
+    pendingLoad = null;
+    if (next) void load(next);
   }
 }
 
-form.addEventListener("submit", (event) => { event.preventDefault(); cursor = 0; load(); });
+form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
 more.addEventListener("click", () => load({ append: true }));
 list.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-user-action]");
@@ -115,9 +127,9 @@ list.addEventListener("click", async (event) => {
   try {
     await api(`/api/admin/users/${id}/ban`, { method: banning ? "POST" : "DELETE", body });
     toast(banning ? "用户已封禁" : "用户已解除封禁", "success");
-    cursor = 0; await load();
+    await load({ reuseApplied: true });
   } catch (error) { toast(errorMessage(error), "danger"); }
   finally { setBusy(button, false); }
 });
-document.querySelector("[data-refresh]")?.addEventListener("click", () => { cursor = 0; load(); });
+document.querySelector("[data-refresh]")?.addEventListener("click", () => load());
 load();

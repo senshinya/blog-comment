@@ -57,6 +57,7 @@ type SystemConfigured struct {
 
 type SystemStatus struct {
 	Version       string                    `json:"version"`
+	StartedAt     time.Time                 `json:"started_at"`
 	UptimeSeconds int64                     `json:"uptime_seconds"`
 	SiteOrigin    string                    `json:"site_origin"`
 	PublicURL     string                    `json:"public_url"`
@@ -127,7 +128,7 @@ func (s *SystemService) System(_ context.Context, actor Actor) (*SystemStatus, e
 	}
 	s.mu.RUnlock()
 	return &SystemStatus{
-		Version: s.version, UptimeSeconds: int64(uptime / time.Second),
+		Version: s.version, StartedAt: s.startedAt, UptimeSeconds: int64(uptime / time.Second),
 		SiteOrigin: s.siteOrigin, PublicURL: s.publicURL,
 		Configured: s.configured, Checks: checks,
 	}, nil

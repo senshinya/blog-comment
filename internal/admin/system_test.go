@@ -50,6 +50,7 @@ func TestSystemStatusReturnsOnlySafeConfigurationAndDeepCopiedChecks(t *testing.
 	status, err := svc.System(context.Background(), owner)
 	require.NoError(t, err)
 	assert.Equal(t, "v1.2.3", status.Version)
+	assert.Equal(t, startedAt, status.StartedAt)
 	assert.Equal(t, int64(123), status.UptimeSeconds)
 	assert.Equal(t, "https://blog.example.com", status.SiteOrigin)
 	assert.Equal(t, "https://comments.example.com", status.PublicURL)
@@ -62,14 +63,14 @@ func TestSystemStatusReturnsOnlySafeConfigurationAndDeepCopiedChecks(t *testing.
 	assert.NotContains(t, text, systemSecretFixture)
 	for _, forbidden := range []string{
 		"token", "password", "username", "smtp_host", "smtp_from", "database_url",
-		"dsn", "session_secret", "owner_email", "started_at",
+		"dsn", "session_secret", "owner_email",
 	} {
 		assert.NotContains(t, strings.ToLower(text), forbidden)
 	}
 	var object map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &object))
 	assert.ElementsMatch(t,
-		[]string{"version", "uptime_seconds", "site_origin", "public_url", "configured", "checks"},
+		[]string{"version", "started_at", "uptime_seconds", "site_origin", "public_url", "configured", "checks"},
 		mapKeys(object),
 	)
 

@@ -16,6 +16,8 @@ let pollTimer = 0;
 let dryRunTimer = 0;
 let pollPaused = false;
 let loading = false;
+let appliedFilters = null;
+let pendingLoad = null;
 const dryRunExpiries = new Map();
 const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const dryRunWindow = 30 * 60 * 1000;
@@ -81,7 +83,15 @@ importForm.addEventListener("input", syncFormalButton);
 
 function filterValues() {
   const data = new FormData(filterForm);
-  return { before_id: cursor, limit: 50, kind: String(data.get("kind") || ""), status: String(data.get("status") || "") };
+  return { kind: String(data.get("kind") || ""), status: String(data.get("status") || "") };
+}
+
+function validateFilters(filters) {
+  const kinds = new Set(["", "import_giscus", "rerender"]);
+  const statuses = new Set(["", "queued", "running", "succeeded", "failed", "cancelled", "interrupted"]);
+  if (kinds.has(filters.kind) && statuses.has(filters.status)) return true;
+  toast("任务筛选条件无效，请重新选择", "danger");
+  return false;
 }
 
 const labels = { import_giscus: "giscus 导入", rerender: "重渲染", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败", cancelled: "已取消", interrupted: "已中断" };
@@ -93,13 +103,22 @@ function jobRecord(job) {
   return button;
 }
 
-async function loadJobs({ append = false } = {}) {
-  if (loading) return;
+async function loadJobs({ append = false, reuseApplied = false, preparedFilters = null } = {}) {
+  const reuseFilters = (append || reuseApplied) && appliedFilters;
+  const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());
+  if (!preparedFilters && !reuseFilters && !validateFilters(filters)) return;
+  if (loading) {
+    if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };
+    return;
+  }
+  if (!append) { cursor = 0; more.hidden = true; }
+  if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
+  const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true; list.setAttribute("aria-busy", "true");
   const control = append ? more : filterForm.querySelector('button[type="submit"]'); setBusy(control, true, append ? "加载中…" : "筛选中…");
   if (!append) { clear(list); list.append(element("div", "loading-row", "正在读取任务…")); }
   try {
-    const page = await api("/api/admin/jobs/query", { method: "POST", body: filterValues() });
+    const page = await api("/api/admin/jobs/query", { method: "POST", body: query });
     if (!append) clear(list);
     for (const job of page.items || []) list.append(jobRecord(job));
     if (!append && !(page.items || []).length) list.append(emptyState("还没有任务", "可以先运行一次 giscus 预演或创建重渲染任务。"));
@@ -109,7 +128,12 @@ async function loadJobs({ append = false } = {}) {
   } catch (error) {
     if (!append) { clear(list); list.append(emptyState("无法读取任务", errorMessage(error))); }
     toast(errorMessage(error), "danger");
-  } finally { loading = false; list.removeAttribute("aria-busy"); setBusy(control, false); }
+  } finally {
+    loading = false; list.removeAttribute("aria-busy"); setBusy(control, false);
+    const next = pendingLoad;
+    pendingLoad = null;
+    if (next) void loadJobs(next);
+  }
 }
 
 function dataRows(value) {
@@ -212,7 +236,7 @@ async function enqueueImport(dryRun, control) {
   setBusy(control, true, dryRun ? "创建预演…" : "创建导入…");
   try {
     const job = await api("/api/admin/jobs/import", { method: "POST", body: request });
-    formalButton.disabled = true; toast(dryRun ? "预演任务已创建" : "正式导入任务已创建", "success"); cursor = 0; await loadJobs(); await selectJob(job.id);
+    formalButton.disabled = true; toast(dryRun ? "预演任务已创建" : "正式导入任务已创建", "success"); await loadJobs({ reuseApplied: true }); await selectJob(job.id);
   } catch (error) { toast(errorMessage(error), "danger"); }
   finally { setBusy(control, false); syncFormalButton(); }
 }
@@ -224,11 +248,11 @@ rerenderForm.addEventListener("submit", async (event) => {
   if (!Number.isInteger(batch) || batch < 1 || batch > 10000) { error.textContent = "Batch 必须在 1–10000 之间"; rerenderForm.elements.batch.focus(); return; }
   const confirmed = await confirmAction({ title: "创建重渲染任务？", description: `Batch ${batch}。任务以单事务运行，期间评论写入可能等待。`, confirmLabel: "创建重渲染", danger: true }); if (!confirmed) return;
   const control = rerenderForm.querySelector('button[type="submit"]'); setBusy(control, true, "创建中…");
-  try { const job = await api("/api/admin/jobs/rerender", { method: "POST", body: { batch } }); toast("重渲染任务已创建", "success"); cursor = 0; await loadJobs(); await selectJob(job.id); }
+  try { const job = await api("/api/admin/jobs/rerender", { method: "POST", body: { batch } }); toast("重渲染任务已创建", "success"); await loadJobs({ reuseApplied: true }); await selectJob(job.id); }
   catch (errorValue) { toast(errorMessage(errorValue), "danger"); }
   finally { setBusy(control, false); }
 });
-filterForm.addEventListener("submit", (event) => { event.preventDefault(); cursor = 0; loadJobs(); });
+filterForm.addEventListener("submit", (event) => { event.preventDefault(); loadJobs(); });
 more.addEventListener("click", () => loadJobs({ append: true }));
 list.addEventListener("click", (event) => { const row = event.target.closest("[data-job-id]"); if (row) selectJob(row.dataset.jobId); });
 detail.addEventListener("click", async (event) => {
@@ -241,7 +265,7 @@ detail.addEventListener("click", async (event) => {
   setBusy(button, true);
   try {
     const result = await api(`/api/admin/jobs/${actionJobID}/${button.dataset.jobAction}`, { method: "POST" });
-    toast(retry ? "重试任务已创建" : "取消请求已登记", "success"); cursor = 0; await loadJobs();
+    toast(retry ? "重试任务已创建" : "取消请求已登记", "success"); await loadJobs({ reuseApplied: true });
     if (selectedID !== actionJobID) return;
     if (retry && result) await selectJob(result.id); else await selectJob(actionJobID);
   }
@@ -249,7 +273,7 @@ detail.addEventListener("click", async (event) => {
   finally { setBusy(button, false); }
 });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && selectedJob) schedulePoll(selectedJob); else window.clearTimeout(pollTimer); });
-document.querySelector("[data-refresh]")?.addEventListener("click", () => { pollPaused = false; cursor = 0; loadJobs(); loadCommentTotal(); if (selectedID) pollSelected(); });
+document.querySelector("[data-refresh]")?.addEventListener("click", () => { pollPaused = false; loadJobs(); loadCommentTotal(); if (selectedID) pollSelected(); });
 async function loadCommentTotal() {
   try { const overview = await api("/api/admin/overview"); commentTotal.textContent = `${overview.comments.total} 条评论可纳入重渲染`; }
   catch (_) { commentTotal.textContent = "评论总数暂不可用"; }

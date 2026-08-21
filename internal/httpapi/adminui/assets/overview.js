@@ -6,6 +6,7 @@ const service = document.querySelector("[data-overview-service]");
 const latestJob = document.querySelector("[data-overview-latest-job]");
 const attention = document.querySelector("[data-overview-attention]");
 const auditList = document.querySelector("[data-overview-audit]");
+let loadGeneration = 0;
 
 function metric(label, value, note, tone = "neutral") {
   const item = element("article", "metric-item");
@@ -111,16 +112,19 @@ function renderAudit(items) {
 }
 
 async function load() {
+  const generation = ++loadGeneration;
   try {
     const [data, system] = await Promise.all([
       api("/api/admin/overview"),
       api("/api/admin/system"),
     ]);
+    if (generation !== loadGeneration) return;
     renderMetrics(data);
     renderService(data, system);
     renderAttention(data, system);
     renderAudit(data.recent_audit || []);
   } catch (error) {
+    if (generation !== loadGeneration) return;
     clear(metrics);
     metrics.append(emptyState("无法读取概览", errorMessage(error)));
     clear(service);

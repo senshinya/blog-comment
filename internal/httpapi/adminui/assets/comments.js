@@ -8,6 +8,7 @@ const count = document.querySelector("[data-result-count]");
 let cursor = 0;
 let loading = false;
 let appliedFilters = null;
+let pendingLoad = null;
 
 function filterValues() {
   const data = new FormData(form);
@@ -116,12 +117,15 @@ function commentRecord(item) {
   return article;
 }
 
-async function load({ append = false, reuseApplied = false } = {}) {
-  if (loading) return;
+async function load({ append = false, reuseApplied = false, preparedFilters = null } = {}) {
   const reuseFilters = (append || reuseApplied) && appliedFilters;
-  const filters = reuseFilters ? appliedFilters : filterValues();
-  if (!reuseFilters && !validate(filters)) return;
-  if (!append) cursor = 0;
+  const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());
+  if (!preparedFilters && !reuseFilters && !validate(filters)) return;
+  if (loading) {
+    if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };
+    return;
+  }
+  if (!append) { cursor = 0; more.hidden = true; }
   if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
   const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true;
@@ -149,6 +153,9 @@ async function load({ append = false, reuseApplied = false } = {}) {
     loading = false;
     list.removeAttribute("aria-busy");
     setBusy(append ? more : form.querySelector('button[type="submit"]'), false);
+    const next = pendingLoad;
+    pendingLoad = null;
+    if (next) void load(next);
   }
 }
 

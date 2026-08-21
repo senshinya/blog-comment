@@ -263,9 +263,8 @@ func TestAdminCommentsPaginationUsesAppliedFilterSnapshot(t *testing.T) {
 	for _, fragment := range []string{
 		"let appliedFilters = null;",
 		"const reuseFilters = (append || reuseApplied) && appliedFilters;",
-		"const filters = reuseFilters ? appliedFilters : filterValues();",
-		"if (!reuseFilters && !validate(filters)) return;",
-		"if (!reuseFilters && !validate(filters)) return;\n  if (!append) cursor = 0;",
+		"const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());",
+		"if (!preparedFilters && !reuseFilters && !validate(filters)) return;",
 		"appliedFilters = Object.freeze({ ...filters });",
 		"await load({ reuseApplied: true });",
 	} {
@@ -273,6 +272,86 @@ func TestAdminCommentsPaginationUsesAppliedFilterSnapshot(t *testing.T) {
 	}
 	assert.NotContains(t, script, "event.preventDefault(); cursor = 0; load();")
 	assert.NotContains(t, script, "() => { cursor = 0; load(); }")
+}
+
+func TestAdminListModulesUseAtomicAppliedFilterSnapshots(t *testing.T) {
+	for _, name := range []string{"comments.js", "users.js", "mail.js", "jobs.js"} {
+		body, _, ok := Asset(AssetPath(name))
+		require.True(t, ok, name)
+		script := string(body)
+		for _, fragment := range []string{
+			"let appliedFilters = null;",
+			"const reuseFilters = (append || reuseApplied) && appliedFilters;",
+			"const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());",
+			"if (!append) { cursor = 0; more.hidden = true; }",
+			"appliedFilters = Object.freeze({ ...filters });",
+		} {
+			assert.Contains(t, script, fragment, name)
+		}
+		assert.NotContains(t, script, "cursor = 0; load", name)
+	}
+
+	systemBody, _, ok := Asset(AssetPath("system.js"))
+	require.True(t, ok)
+	systemScript := string(systemBody)
+	for _, fragment := range []string{
+		"let auditAppliedFilters = null;",
+		"const reuseFilters = (append || reuseApplied) && auditAppliedFilters;",
+		"const filters = reuseFilters ? auditAppliedFilters : auditFilterValues();",
+		"if (!append) { auditCursor = 0; auditMore.hidden = true; }",
+		"auditAppliedFilters = Object.freeze({ ...filters });",
+	} {
+		assert.Contains(t, systemScript, fragment)
+	}
+	assert.NotContains(t, systemScript, "auditCursor = 0; loadAudit()")
+}
+
+func TestAdminListModulesQueueLatestNonAppendIntentDuringAppend(t *testing.T) {
+	for _, name := range []string{"comments.js", "users.js", "mail.js", "jobs.js"} {
+		body, _, ok := Asset(AssetPath(name))
+		require.True(t, ok, name)
+		script := string(body)
+		for _, fragment := range []string{
+			"let pendingLoad = null;",
+			"preparedFilters = null",
+			"const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());",
+			"if (!preparedFilters && !reuseFilters && !validate",
+			"if (loading) {",
+			"if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };",
+			"const next = pendingLoad;",
+			"pendingLoad = null;",
+			"if (next) void load",
+		} {
+			assert.Contains(t, script, fragment, name)
+		}
+		assert.Less(t, strings.Index(script, "const filters = preparedFilters"), strings.Index(script, "if (loading) {"), name)
+	}
+}
+
+func TestAdminRefreshesRejectOutOfOrderResponses(t *testing.T) {
+	overviewBody, _, ok := Asset(AssetPath("overview.js"))
+	require.True(t, ok)
+	overview := string(overviewBody)
+	assert.Contains(t, overview, "let loadGeneration = 0;")
+	assert.Contains(t, overview, "const generation = ++loadGeneration;")
+	assert.GreaterOrEqual(t, strings.Count(overview, "generation !== loadGeneration"), 2)
+
+	systemBody, _, ok := Asset(AssetPath("system.js"))
+	require.True(t, ok)
+	system := string(systemBody)
+	for _, fragment := range []string{
+		"let systemGeneration = 0;",
+		"const generation = ++systemGeneration;",
+		"generation !== systemGeneration",
+		"let auditGeneration = 0;",
+		"const generation = ++auditGeneration;",
+		"generation !== auditGeneration",
+	} {
+		assert.Contains(t, system, fragment)
+	}
+	assert.GreaterOrEqual(t, strings.Count(system, "++systemGeneration"), 2, "loads and checks share one generation")
+	assert.Contains(t, system, "data.started_at")
+	assert.Contains(t, system, "启动时间")
 }
 
 func TestAdminUICSSResponsiveAccessibleAndMotionSafe(t *testing.T) {
