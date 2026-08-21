@@ -38,7 +38,7 @@ func Open(t *testing.T) *store.Store {
 	conn, err := pgx.Connect(ctx, url)
 	require.NoError(t, err)
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, `TRUNCATE email_outbox, reactions, comments, pages, sessions, users RESTART IDENTITY CASCADE`)
+	_, err = conn.Exec(ctx, `TRUNCATE admin_audit_logs, admin_jobs, email_outbox, reactions, comments, pages, sessions, users RESTART IDENTITY CASCADE`)
 	require.NoError(t, err)
 
 	return s
