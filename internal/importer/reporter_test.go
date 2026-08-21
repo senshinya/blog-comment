@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"unicode"
@@ -244,6 +245,63 @@ func TestReporterBufferRejectsCandidateThatCannotReserveOmittedEncoding(t *testi
 	assert.Equal(t, before, after)
 }
 
+func TestReporterBufferRejectsOmittedOverflowWithoutMutation(t *testing.T) {
+	buffer := importProgressAtOmittedOverflowEdge(t)
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	require.Len(t, before, 61_439)
+	require.Equal(t, math.MaxInt, buffer.Omitted)
+
+	accepted := buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+	})
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.False(t, accepted)
+	assert.Equal(t, math.MaxInt, buffer.Omitted)
+	assert.Equal(t, before, after, "omitted overflow must leave the buffer byte-identical")
+	assert.Less(t, len(after), importer.MaxImportProgressBytes)
+}
+
+func TestReporterBufferAllowsLastOmittedIncrementThenRejectsWithRollback(t *testing.T) {
+	buffer := importProgressAtOmittedOverflowEdge(t)
+	buffer.Omitted = math.MaxInt - 1
+
+	assert.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+	}))
+	assert.Equal(t, math.MaxInt, buffer.Omitted)
+	actual, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Less(t, len(actual), importer.MaxImportProgressBytes)
+	assert.Less(t, len(reservedImportProgressJSON(t, buffer)), importer.MaxImportProgressBytes)
+
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.False(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+	}))
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Equal(t, math.MaxInt, buffer.Omitted)
+	assert.Equal(t, before, after)
+}
+
+func TestReporterBufferRejectsOmittedOverflowWhileEvictingMapping(t *testing.T) {
+	buffer, incoming := importProgressBeforeMappingEviction(t)
+	buffer.Omitted = math.MaxInt
+	before, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	require.NotEmpty(t, buffer.Mappings)
+	require.Less(t, len(before), importer.MaxImportProgressBytes)
+
+	assert.False(t, buffer.Apply(incoming))
+	after, err := json.Marshal(buffer)
+	require.NoError(t, err)
+	assert.Equal(t, math.MaxInt, buffer.Omitted)
+	assert.Equal(t, before, after, "failed eviction accounting must roll back the candidate")
+}
+
 func TestReporterBufferSanitizesAndBoundsPersistedFields(t *testing.T) {
 	invalidUTF8 := string([]byte{'a', 0xff, 'b'})
 	var buffer importer.ImportProgressBuffer
@@ -309,4 +367,46 @@ func reservedImportProgressJSON(t *testing.T, buffer importer.ImportProgressBuff
 	raw, err := json.Marshal(buffer)
 	require.NoError(t, err)
 	return raw
+}
+
+func importProgressAtOmittedOverflowEdge(t *testing.T) importer.ImportProgressBuffer {
+	t.Helper()
+	var buffer importer.ImportProgressBuffer
+	for i := 0; i < 331; i++ {
+		require.True(t, buffer.Apply(importer.ImportProgress{
+			Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+			Category: strings.Repeat("x", importer.MaxImportCategoryRunes),
+		}))
+	}
+	require.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: strings.Repeat("x", 101),
+	}))
+	buffer.Omitted = math.MaxInt
+	return buffer
+}
+
+func importProgressBeforeMappingEviction(t *testing.T) (importer.ImportProgressBuffer, importer.ImportProgress) {
+	t.Helper()
+	var buffer importer.ImportProgressBuffer
+	require.True(t, buffer.Apply(importer.ImportProgress{
+		Phase: importer.ImportPhaseMapping, Outcome: importer.ImportOutcomeMapped,
+		Category: strings.Repeat("😀", importer.MaxImportCategoryRunes),
+		Title:    strings.Repeat("😀", importer.MaxImportTitleRunes),
+		PageKey:  strings.Repeat("😀", importer.MaxImportPageKeyRunes),
+	}))
+	incoming := importer.ImportProgress{
+		Phase: importer.ImportPhaseCategory, Outcome: importer.ImportOutcomeCompleted,
+		Category: strings.Repeat("😀", importer.MaxImportCategoryRunes),
+	}
+	for attempts := 0; attempts < 10_000; attempts++ {
+		before := buffer
+		before.Mappings = append([]importer.ImportProgress(nil), buffer.Mappings...)
+		before.Categories = append([]importer.ImportProgress(nil), buffer.Categories...)
+		if buffer.Apply(incoming) && buffer.Omitted > before.Omitted {
+			return before, incoming
+		}
+	}
+	require.FailNow(t, "mapping was never evicted by the byte budget")
+	return importer.ImportProgressBuffer{}, importer.ImportProgress{}
 }

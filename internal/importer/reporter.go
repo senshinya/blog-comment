@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"unicode"
 )
@@ -75,8 +76,8 @@ func (b *ImportProgressBuffer) Apply(progress ImportProgress) bool {
 	case ImportPhaseMapping:
 		if candidate.Omitted == 0 && len(candidate.Mappings) < MaxImportMappingRecords {
 			candidate.Mappings = append(candidate.Mappings, progress)
-		} else {
-			candidate.Omitted++
+		} else if !incrementImportOmitted(&candidate) {
+			return false
 		}
 	case ImportPhaseCategory:
 		candidate.Categories = append(candidate.Categories, progress)
@@ -87,13 +88,23 @@ func (b *ImportProgressBuffer) Apply(progress ImportProgress) bool {
 	fits := importProgressFits(candidate)
 	for !fits && len(candidate.Mappings) > 0 {
 		candidate.Mappings = candidate.Mappings[:len(candidate.Mappings)-1]
-		candidate.Omitted++
+		if !incrementImportOmitted(&candidate) {
+			return false
+		}
 		fits = importProgressFits(candidate)
 	}
 	if !fits {
 		return false
 	}
 	*b = candidate
+	return true
+}
+
+func incrementImportOmitted(progress *ImportProgressBuffer) bool {
+	if progress.Omitted == math.MaxInt {
+		return false
+	}
+	progress.Omitted++
 	return true
 }
 
