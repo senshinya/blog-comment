@@ -63,6 +63,9 @@ func NewRouter(d Deps) *gin.Engine {
 	r.GET("/auth/github/callback", d.GitHub.Callback)
 	// /auth/github/* 不加 Timeout：GitHub 往返自带 10s 客户端超时；/healthz 自己有 2s。
 	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigin(d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
+	// 退订链接来自邮件客户端：无 Origin，不走 CheckOrigin；GET 供人点，POST 供一键退订。
+	r.GET("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))
+	r.POST("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))
 
 	api := r.Group("/api", Timeout(requestTimeout), NoStore(), CheckOrigin(d.Cfg.SiteOrigin))
 	registerAPI(api, d)
