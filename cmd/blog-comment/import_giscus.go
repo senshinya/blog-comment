@@ -75,10 +75,17 @@ func runImportGiscus(ctx context.Context, args []string, stdout io.Writer) error
 	fs.SetOutput(stdout)
 	repo := fs.String("repo", "", "GitHub 仓库，owner/name")
 	var categories []string
+	seenCategories := make(map[string]struct{})
 	fs.Func("category", "Discussion 分类名，可重复", func(s string) error {
-		if s = strings.TrimSpace(s); s != "" {
-			categories = append(categories, s)
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil
 		}
+		if _, exists := seenCategories[s]; exists {
+			return nil
+		}
+		seenCategories[s] = struct{}{}
+		categories = append(categories, s)
 		return nil
 	})
 	dryRun := fs.Bool("dry-run", false, "只打印映射与汇总，不写库")
@@ -106,7 +113,7 @@ func runImportGiscus(ctx context.Context, args []string, stdout io.Writer) error
 	var databaseURL string
 	if !*dryRun {
 		databaseURL = os.Getenv("DATABASE_URL")
-		if databaseURL == "" {
+		if strings.TrimSpace(databaseURL) == "" {
 			return errors.New("DATABASE_URL 未设置（--dry-run 可不连库）")
 		}
 	}
@@ -123,7 +130,10 @@ func runImportGiscus(ctx context.Context, args []string, stdout io.Writer) error
 	var st *store.Store
 	if !*dryRun {
 		if st, err = store.New(ctx, databaseURL); err != nil {
-			return err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("连接数据库: %w", ctxErr)
+			}
+			return errors.New("连接数据库失败（检查 DATABASE_URL 与数据库状态）")
 		}
 		defer st.Close()
 	}

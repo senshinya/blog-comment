@@ -98,7 +98,10 @@ Web UI：http://localhost:8025
 先用 `--dry-run` 检查各 Discussion 标题到页面路径的映射；确认无误后去掉该参数正式写入数据库。`--category` 可重复指定，处理顺序与命令行顺序一致。
 
 ```bash
-export GITHUB_TOKEN=...
+printf 'GitHub token: '
+IFS= read -rs GITHUB_TOKEN
+printf '\n'
+export GITHUB_TOKEN
 
 blog-comment import-giscus \
   --repo owner/blog \
@@ -113,9 +116,11 @@ blog-comment import-giscus \
   --category Memos
 ```
 
-GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会检查 commit 历史来补全用户邮箱，还需 `Contents: read`。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions)和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
+不要把真实 token 直接写进命令行或 shell 历史；上例用隐藏输入，部署环境应交给 secret manager 注入。GitHub token 的最小权限取决于类型：classic PAT 导入公开仓库需 `public_repo`，私有仓库需 `repo`；fine-grained PAT 需选择目标仓库并授予 `Discussions: read`，另因导入器会检查 commit 历史来补全用户邮箱，还需 `Contents: read`。权限依据见 GitHub 的 [GraphQL Discussions 指南](https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions) 和 [GraphQL 认证说明](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql)。
 
-可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时使用 Discussion 标题。正式导入可安全重跑：已有数据保持不变，只补齐缺少的记录；导入过程不会产生邮件通知。以后渲染规则变化时，可用 `blog-comment rerender` 重新生成全部评论的 `body_html`。
+可选设置 `SITE_ORIGIN=https://blog.example.com`，导入器会按映射后的页面路径抓取 `og:title`；不设置时，新建页面的标题为空，且空标题不会覆盖数据库中已有标题。命令会逐条打印 Discussion 编号、标题与映射结果，私有标题敏感时不要共享完整输出。
+
+正式导入可安全重跑：同一 GitHub node 的评论和相同 reaction 不会重复；页面标题、用户资料以及相同优先级的导入邮箱可能随最新数据刷新，OAuth 写入的邮箱不会被导入覆盖。导入过程不会产生邮件通知。以后渲染规则变化时，可用 `blog-comment rerender` 重新生成全部评论的 `body_html`。
 
 ## 测试
 

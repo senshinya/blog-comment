@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -38,6 +39,11 @@ func TestImportGiscus_FlagAndEnvValidation(t *testing.T) {
 	err = run(context.Background(), []string{"import-giscus", "--repo", "a/b", "--category", "Memos"}, &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "DATABASE_URL")
+
+	t.Setenv("DATABASE_URL", " \t ")
+	err = run(context.Background(), []string{"import-giscus", "--repo", "a/b", "--category", "Memos"}, &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "DATABASE_URL 未设置")
 
 	err = run(context.Background(), []string{"import-giscus", "--bogus"}, &out)
 	require.Error(t, err)
@@ -87,6 +93,75 @@ func TestImportGiscus_DryRunAgainstFakeGraphQL(t *testing.T) {
 	assert.Contains(t, out.String(), `#10 "junk" → 跳过`)
 	assert.Contains(t, out.String(), "发现 2，映射 1，跳过 1")
 	assert.Contains(t, out.String(), "dry-run")
+}
+
+func TestImportGiscus_DeduplicatesCategoriesPreservingFirstOrder(t *testing.T) {
+	var categoryCalls atomic.Int32
+	var mu sync.Mutex
+	var requestedCategoryIDs []string
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OperationName string         `json:"operationName"`
+			Variables     map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode GraphQL request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var data any
+		switch req.OperationName {
+		case "Categories":
+			categoryCalls.Add(1)
+			data = map[string]any{"repository": map[string]any{"discussionCategories": map[string]any{"nodes": []map[string]string{
+				{"id": "C-memos", "name": "Memos"},
+				{"id": "C-announcements", "name": "Announcements"},
+			}}}}
+		case "Discussions":
+			categoryID, _ := req.Variables["category"].(string)
+			mu.Lock()
+			requestedCategoryIDs = append(requestedCategoryIDs, categoryID)
+			mu.Unlock()
+			title := "memo/9"
+			number := 9
+			if categoryID == "C-announcements" {
+				title = "/posts/hello"
+				number = 10
+			}
+			data = map[string]any{"repository": map[string]any{"discussions": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
+				"nodes":    []map[string]any{{"id": "D", "number": number, "title": title}},
+			}}}
+		default:
+			t.Errorf("unexpected GraphQL operation %q", req.OperationName)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
+			t.Errorf("encode GraphQL response: %v", err)
+		}
+	}))
+	defer gh.Close()
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_GRAPHQL_URL", gh.URL)
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("SITE_ORIGIN", "")
+	var out bytes.Buffer
+
+	err := run(context.Background(), []string{
+		"import-giscus", "--repo", "a/b",
+		"--category", " Memos ", "--category", "Announcements", "--category", "Memos",
+		"--dry-run",
+	}, &out)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), categoryCalls.Load())
+	mu.Lock()
+	assert.Equal(t, []string{"C-memos", "C-announcements"}, requestedCategoryIDs)
+	mu.Unlock()
+	assert.Equal(t, 1, strings.Count(out.String(), "[Memos]"))
+	assert.Equal(t, 1, strings.Count(out.String(), "[Announcements]"))
+	assert.Equal(t, 1, strings.Count(out.String(), "分类 Memos："))
+	assert.Equal(t, 1, strings.Count(out.String(), "分类 Announcements："))
 }
 
 func TestValidateGraphQLEndpoint(t *testing.T) {
@@ -199,6 +274,38 @@ func TestImportGiscus_InvalidSiteOriginFailsBeforeGraphQL(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "SiteOrigin")
 	assert.Equal(t, int32(0), calls.Load())
+}
+
+func TestImportGiscus_DatabaseErrorDoesNotLeakConfiguration(t *testing.T) {
+	const secret = "database-error-secret"
+	t.Setenv("GITHUB_TOKEN", "github-token")
+	t.Setenv("GITHUB_GRAPHQL_URL", "")
+	t.Setenv("DATABASE_URL", "postgres://db.example.invalid/blog?connect_timeout="+secret)
+	t.Setenv("SITE_ORIGIN", "")
+
+	err := run(context.Background(), []string{"import-giscus", "--repo", "a/b", "--category", "Memos"}, io.Discard)
+	require.Error(t, err)
+	assert.Equal(t, "连接数据库失败（检查 DATABASE_URL 与数据库状态）", err.Error())
+	assert.NotContains(t, err.Error(), secret)
+	assert.NotContains(t, err.Error(), "db.example.invalid")
+	assert.NotContains(t, err.Error(), "connect_timeout")
+}
+
+func TestImportGiscus_DatabaseContextCancellationIsPreservedWithoutConfig(t *testing.T) {
+	const secret = "database-password-secret"
+	t.Setenv("GITHUB_TOKEN", "github-token")
+	t.Setenv("GITHUB_GRAPHQL_URL", "")
+	t.Setenv("DATABASE_URL", "postgres://user:"+secret+"@127.0.0.1:1/blog?sslmode=disable&application_name=private-app")
+	t.Setenv("SITE_ORIGIN", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := run(ctx, []string{"import-giscus", "--repo", "a/b", "--category", "Memos"}, io.Discard)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), secret)
+	assert.NotContains(t, err.Error(), "private-app")
+	assert.NotContains(t, err.Error(), "127.0.0.1")
 }
 
 func TestImportGiscus_RefusesRedirectWithoutExposingToken(t *testing.T) {
