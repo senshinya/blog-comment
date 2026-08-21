@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	stdmail "net/mail"
@@ -397,6 +398,71 @@ func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {
 	assert.Error(t, errs[0])
 	assert.Error(t, errs[1])
 	assert.Contains(t, errs[0].Error(), "连接 SMTP")
+}
+
+func TestSMTPSender_ClosesConnectionWhenAuthenticationSetupFails(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	peerResult := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			peerResult <- acceptErr
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		writer := bufio.NewWriter(conn)
+		if _, writeErr := writer.WriteString("220 fake SMTP ready\r\n"); writeErr != nil {
+			peerResult <- writeErr
+			return
+		}
+		if flushErr := writer.Flush(); flushErr != nil {
+			peerResult <- flushErr
+			return
+		}
+		if _, readErr := reader.ReadString('\n'); readErr != nil {
+			peerResult <- readErr
+			return
+		}
+		if _, writeErr := writer.WriteString("250-fake\r\n250-AUTH PLAIN\r\n250 OK\r\n"); writeErr != nil {
+			peerResult <- writeErr
+			return
+		}
+		if flushErr := writer.Flush(); flushErr != nil {
+			peerResult <- flushErr
+			return
+		}
+		if deadlineErr := conn.SetReadDeadline(time.Now().Add(time.Second)); deadlineErr != nil {
+			peerResult <- deadlineErr
+			return
+		}
+		_, readErr := reader.ReadByte()
+		peerResult <- readErr
+	}()
+
+	host, portText, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, Username: "u", Password: "p", From: "noreply@example.com",
+	})
+	errs := sender.Send(context.Background(), []notify.Message{{
+		To: "a@example.com", Subject: "x", Text: "x", HTML: "<p>x</p>",
+	}})
+	require.Len(t, errs, 1)
+	assert.Error(t, errs[0])
+	assert.Contains(t, errs[0].Error(), "连接 SMTP")
+
+	select {
+	case peerErr := <-peerResult:
+		assert.ErrorIs(t, peerErr, io.EOF, "失败握手返回后必须立即关闭 socket")
+	case <-time.After(2 * time.Second):
+		t.Fatal("SMTP peer did not observe connection closure")
+	}
 }
 
 func TestMemorySender(t *testing.T) {
