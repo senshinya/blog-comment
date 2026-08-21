@@ -47,7 +47,9 @@ func TestAdminPage_RendersByViewer(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
 	assert.NotContains(t, w.Body.String(), "member")
-	assert.NotContains(t, w.Body.String(), "42")
+	accessDenied := e.do(http.MethodGet, "/admin/access-denied", nil)
+	require.Equal(t, http.StatusForbidden, accessDenied.Code, accessDenied.Body.String())
+	assert.Equal(t, accessDenied.Body.String(), w.Body.String(), "非 owner 页面不得渲染 viewer 数据")
 	assertAdminHTMLHeaders(t, w.Header())
 }
 
