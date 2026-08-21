@@ -220,9 +220,55 @@ func (s *Store) SoftDeleteComment(ctx context.Context, id int64) error {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return apperr.ErrNotFound
+		return s.commentStateError(ctx, id)
 	}
 	return nil
+}
+
+// RestoreComment 只恢复当前已软删除的评论，并永久取消尚未发送的历史通知。
+func (s *Store) RestoreComment(ctx context.Context, id int64) error {
+	// worker 按 outbox → comment 的顺序加锁；恢复沿用同一顺序，避免锁顺序反转。
+	var restored bool
+	var cancelled int64
+	err := s.db.QueryRow(ctx, `
+		WITH locked_mail AS MATERIALIZED (
+			SELECT id
+			FROM email_outbox
+			WHERE comment_id = $1 AND status IN ('pending', 'dead')
+			ORDER BY id
+			FOR UPDATE
+		), restored_comment AS MATERIALIZED (
+			UPDATE comments
+			SET deleted_at = NULL
+			WHERE id = $1 AND deleted_at IS NOT NULL
+			  AND (SELECT count(*) FROM locked_mail) >= 0
+			RETURNING id
+		), cancelled_mail AS (
+			UPDATE email_outbox
+			SET status = 'cancelled'
+			WHERE id IN (SELECT id FROM locked_mail)
+			  AND EXISTS (SELECT 1 FROM restored_comment)
+			RETURNING id
+		)
+		SELECT EXISTS (SELECT 1 FROM restored_comment), (SELECT count(*) FROM cancelled_mail)`, id).Scan(&restored, &cancelled)
+	if err != nil {
+		return err
+	}
+	if !restored {
+		return s.commentStateError(ctx, id)
+	}
+	return nil
+}
+
+func (s *Store) commentStateError(ctx context.Context, id int64) error {
+	var exists bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM comments WHERE id = $1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return apperr.ErrConflict
+	}
+	return apperr.ErrNotFound
 }
 
 func (s *Store) SoftDeleteUserComments(ctx context.Context, userID int64) (int64, error) {

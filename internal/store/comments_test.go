@@ -78,12 +78,87 @@ func TestComment_InsertGetUpdateDelete(t *testing.T) {
 	got, err := s.GetComment(ctx, root.ID)
 	require.NoError(t, err)
 	assert.True(t, got.Deleted())
-	assert.True(t, errors.Is(s.SoftDeleteComment(ctx, root.ID), apperr.ErrNotFound), "重复删除视为不存在")
+	assert.ErrorIs(t, s.SoftDeleteComment(ctx, root.ID), apperr.ErrConflict, "重复删除是状态冲突")
 	_, err = s.UpdateCommentBody(ctx, root.ID, "x", "x")
 	assert.True(t, errors.Is(err, apperr.ErrNotFound), "已删除不可编辑")
+	require.NoError(t, s.RestoreComment(ctx, root.ID))
+	got, err = s.GetComment(ctx, root.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Deleted())
+	assert.ErrorIs(t, s.RestoreComment(ctx, root.ID), apperr.ErrConflict, "重复恢复是状态冲突")
 
 	_, err = s.GetComment(ctx, 9999)
 	assert.True(t, errors.Is(err, apperr.ErrNotFound))
+	assert.ErrorIs(t, s.SoftDeleteComment(ctx, 9999), apperr.ErrNotFound)
+	assert.ErrorIs(t, s.RestoreComment(ctx, 9999), apperr.ErrNotFound)
+}
+
+func TestRestoreCommentDoesNotReviveCancelledOutbox(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	u := mkUser(t, s, 13)
+	pg := mkPage(t, s, "/restore-mail")
+	comment := insert(t, s, store.InsertCommentParams{PageID: pg.ID, UserID: u.ID})
+	inserted, err := s.EnqueueEmail(ctx, store.EnqueueEmailParams{
+		ToEmail: "reader@example.com", Subject: "subject", BodyText: "body", BodyHTML: "<p>body</p>",
+		Kind: "reply", CommentID: &comment.ID, NextAttemptAt: time.Now(),
+	})
+	require.NoError(t, err)
+	require.True(t, inserted)
+	require.NoError(t, s.SoftDeleteComment(ctx, comment.ID))
+	outbox, err := s.ListOutboxByComment(ctx, comment.ID)
+	require.NoError(t, err)
+	require.Len(t, outbox, 1)
+	assert.Equal(t, "pending", outbox[0].Status)
+	require.NoError(t, s.RestoreComment(ctx, comment.ID))
+
+	mail, err := s.GetOutboxEmail(ctx, outbox[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", mail.Status)
+}
+
+func TestRestoreCommentAfterBulkDeleteCancelsHistoricalOutbox(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	u := mkUser(t, s, 14)
+	pg := mkPage(t, s, "/restore-bulk-mail")
+	comment := insert(t, s, store.InsertCommentParams{PageID: pg.ID, UserID: u.ID})
+	inserted, err := s.EnqueueEmail(ctx, store.EnqueueEmailParams{
+		ToEmail: "reader@example.com", Subject: "subject", BodyText: "body", BodyHTML: "<p>body</p>",
+		Kind: "reply", CommentID: &comment.ID, NextAttemptAt: time.Now(),
+	})
+	require.NoError(t, err)
+	require.True(t, inserted)
+	require.NoError(t, s.Tx(ctx, func(tx *store.Store) error {
+		_, deleteErr := tx.SoftDeleteUserComments(ctx, u.ID)
+		return deleteErr
+	}))
+
+	require.NoError(t, s.RestoreComment(ctx, comment.ID))
+	outbox, err := s.ListOutboxByComment(ctx, comment.ID)
+	require.NoError(t, err)
+	require.Len(t, outbox, 1)
+	assert.Equal(t, "cancelled", outbox[0].Status)
+}
+
+func TestRestoreLiveCommentConflictDoesNotCancelOutbox(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	u := mkUser(t, s, 15)
+	pg := mkPage(t, s, "/restore-live")
+	comment := insert(t, s, store.InsertCommentParams{PageID: pg.ID, UserID: u.ID})
+	inserted, err := s.EnqueueEmail(ctx, store.EnqueueEmailParams{
+		ToEmail: "reader@example.com", Subject: "subject", BodyText: "body", BodyHTML: "<p>body</p>",
+		Kind: "reply", CommentID: &comment.ID, NextAttemptAt: time.Now(),
+	})
+	require.NoError(t, err)
+	require.True(t, inserted)
+
+	assert.ErrorIs(t, s.RestoreComment(ctx, comment.ID), apperr.ErrConflict)
+	outbox, err := s.ListOutboxByComment(ctx, comment.ID)
+	require.NoError(t, err)
+	require.Len(t, outbox, 1)
+	assert.Equal(t, "pending", outbox[0].Status)
 }
 
 func TestComment_ExplicitCreatedAtAndNodeID(t *testing.T) {

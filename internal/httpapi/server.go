@@ -115,6 +115,9 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	admin := &adminHandlers{service: d.Admin}
 	api.GET("/overview", admin.overview)
 	api.POST("/audit/query", admin.auditQuery)
+	api.POST("/comments/query", admin.commentsQuery)
+	api.DELETE("/comments/:id", admin.deleteComment)
+	api.POST("/comments/:id/restore", admin.restoreComment)
 	api.POST("/users/:id/ban", h.banUser)
 	api.DELETE("/users/:id/ban", h.unbanUser)
 	api.GET("/bans", h.listBans)

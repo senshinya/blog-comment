@@ -1,0 +1,156 @@
+package admin
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/store"
+)
+
+const maxCommentSearchRunes = 200
+
+type CommentQuery struct {
+	Search   string `json:"search"`
+	State    string `json:"state"`
+	PageKey  string `json:"page_key"`
+	BeforeID int64  `json:"before_id"`
+	Limit    int    `json:"limit"`
+}
+
+type CommentAuthor struct {
+	ID        int64  `json:"id"`
+	GitHubID  int64  `json:"github_id"`
+	Login     string `json:"login"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+}
+
+type CommentEntry struct {
+	ID        int64         `json:"id"`
+	ParentID  *int64        `json:"parent_id"`
+	Depth     int           `json:"depth"`
+	BodyMD    string        `json:"body_md"`
+	PageKey   string        `json:"page_key"`
+	PageTitle string        `json:"page_title"`
+	Author    CommentAuthor `json:"author"`
+	CreatedAt time.Time     `json:"created_at"`
+	EditedAt  *time.Time    `json:"edited_at"`
+	DeletedAt *time.Time    `json:"deleted_at"`
+}
+
+type CommentPage struct {
+	Items        []CommentEntry `json:"items"`
+	NextBeforeID int64          `json:"next_before_id,omitempty"`
+}
+
+func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQuery) (*CommentPage, error) {
+	if err := actor.requireOwner(); err != nil {
+		return nil, err
+	}
+	query.Search = strings.TrimSpace(query.Search)
+	if n := utf8.RuneCountInString(query.Search); n > 0 && n < 3 {
+		return nil, apperr.Invalid("search", "至少输入 3 个字符")
+	} else if n > maxCommentSearchRunes {
+		return nil, apperr.Invalid("search", "不能超过 200 个字符")
+	}
+	query.PageKey = strings.TrimSpace(query.PageKey)
+	if query.State != "" && query.State != "live" && query.State != "deleted" {
+		return nil, apperr.Invalid("state", "值不正确")
+	}
+	if query.BeforeID < 0 {
+		return nil, apperr.Invalid("before_id", "不能为负数")
+	}
+	if query.Limit < 0 {
+		return nil, apperr.Invalid("limit", "不能为负数")
+	}
+	limit := query.Limit
+	if limit == 0 {
+		limit = defaultQueryLimit
+	} else if limit > maxQueryLimit {
+		limit = maxQueryLimit
+	}
+	rows, err := s.Store.QueryAdminComments(ctx, store.AdminCommentQuery{
+		Search: query.Search, State: query.State, PageKey: query.PageKey,
+		BeforeID: query.BeforeID, Limit: limit + 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	page := &CommentPage{Items: make([]CommentEntry, len(rows))}
+	for i, row := range rows {
+		page.Items[i] = commentEntry(row)
+	}
+	if hasMore {
+		page.NextBeforeID = page.Items[len(page.Items)-1].ID
+	}
+	return page, nil
+}
+
+func (s *Service) DeleteComment(ctx context.Context, actor Actor, commentID int64, requestID string) error {
+	return s.mutateComment(ctx, actor, commentID, requestID, "comment.delete", "deleted", func(tx *store.Store) error {
+		return tx.SoftDeleteComment(ctx, commentID)
+	})
+}
+
+func (s *Service) RestoreComment(ctx context.Context, actor Actor, commentID int64, requestID string) error {
+	return s.mutateComment(ctx, actor, commentID, requestID, "comment.restore", "live", func(tx *store.Store) error {
+		return tx.RestoreComment(ctx, commentID)
+	})
+}
+
+func (s *Service) mutateComment(
+	ctx context.Context,
+	actor Actor,
+	commentID int64,
+	requestID, action, state string,
+	mutate func(*store.Store) error,
+) error {
+	if err := actor.requireOwner(); err != nil {
+		return err
+	}
+	if commentID <= 0 {
+		return apperr.Invalid("id", "必须是正整数")
+	}
+	if safeRequestID(requestID) == "" {
+		return apperr.Invalid("request_id", "格式不正确")
+	}
+	resourceID := strconv.FormatInt(commentID, 10)
+	return s.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := mutate(tx); err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, store.AdminAudit{
+			ActorUserID: actor.UserID, Action: action, ResourceType: "comment", ResourceID: &resourceID,
+			Outcome: "succeeded", RequestID: requestID, Metadata: map[string]any{"state": state},
+		})
+	})
+}
+
+func commentEntry(row store.AdminCommentRow) CommentEntry {
+	return CommentEntry{
+		ID: row.ID, ParentID: row.ParentID, Depth: row.Depth, BodyMD: row.BodyMD,
+		PageKey: row.PageKey, PageTitle: row.PageTitle,
+		Author: CommentAuthor{
+			ID: row.AuthorID, GitHubID: row.AuthorGitHubID, Login: row.AuthorLogin,
+			Name: row.AuthorName, AvatarURL: safeGitHubAvatar(row.AuthorAvatarURL),
+		},
+		CreatedAt: row.CreatedAt, EditedAt: row.EditedAt, DeletedAt: row.DeletedAt,
+	}
+}
+
+func safeGitHubAvatar(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Host != "avatars.githubusercontent.com" || parsed.User != nil {
+		return ""
+	}
+	return parsed.String()
+}
