@@ -46,17 +46,28 @@ func (s *SMTPSender) Send(ctx context.Context, msgs []Message) []error {
 		fillPendingErrors(errs, pending, fmt.Errorf("创建 SMTP 客户端: %w", err))
 		return errs
 	}
-	if err = client.DialWithContext(ctx); err != nil {
+	smtpClient, err := client.DialToSMTPClientWithContext(ctx)
+	if err != nil {
 		fillPendingErrors(errs, pending, fmt.Errorf("连接 SMTP: %w", err))
 		return errs
 	}
-	defer func() { _ = client.Close() }()
+	cancelApplied := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = smtpClient.UpdateDeadline(0)
+		close(cancelApplied)
+	})
+	defer func() {
+		_ = client.CloseWithSMTPClient(smtpClient)
+		if !stopCancel() {
+			<-cancelApplied
+		}
+	}()
 
 	toSend := make([]*mail.Msg, len(pending))
 	for i := range pending {
 		toSend[i] = pending[i].msg
 	}
-	sendErr := client.SendWithContext(ctx, toSend...)
+	sendErr := client.SendWithSMTPClient(smtpClient, toSend...)
 	for _, item := range pending {
 		if item.msg.IsDelivered() {
 			errs[item.index] = nil

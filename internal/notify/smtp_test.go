@@ -25,14 +25,16 @@ import (
 )
 
 type fakeSMTP struct {
-	listener  net.Listener
-	reject    string
-	username  string
-	password  string
-	failNoop  bool
-	failRset  bool
-	failQuit  bool
-	stallNoop bool
+	listener      net.Listener
+	reject        string
+	username      string
+	password      string
+	failNoop      bool
+	failRset      bool
+	failQuit      bool
+	stallNoop     bool
+	stallQuit     bool
+	stallGreeting bool
 
 	mu             sync.Mutex
 	conns          int
@@ -118,6 +120,10 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 		return writer.Flush() == nil
 	}
 
+	if f.stallGreeting {
+		_, _ = reader.ReadByte()
+		return
+	}
 	if !write("220 fake SMTP ready\r\n") {
 		return
 	}
@@ -226,6 +232,10 @@ func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
 				return
 			}
 		case upper == "QUIT":
+			if f.stallQuit {
+				_, _ = reader.ReadByte()
+				return
+			}
 			if f.failQuit {
 				if !write("421 connection unavailable\r\n") {
 					return
@@ -404,6 +414,28 @@ func TestSMTPSender_SendHonorsContextDeadlineDuringStalledIO(t *testing.T) {
 	assert.Less(t, elapsed, 350*time.Millisecond, "Send 不得越过调用者 context deadline")
 }
 
+func TestSMTPSender_DialHonorsContextDeadlineDuringStalledGreeting(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.stallGreeting = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+	sender.Timeout = 600 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	errs := sender.Send(ctx, []notify.Message{
+		{To: "a@example.com", Subject: "stalled dial", Text: "plain", HTML: "<p>html</p>"},
+	})
+	elapsed := time.Since(started)
+
+	require.Len(t, errs, 1)
+	assert.Error(t, errs[0])
+	assert.Less(t, elapsed, 350*time.Millisecond, "SMTP 握手不得越过调用者 context deadline")
+}
+
 func TestSMTPSender_RsetFailureAfterDeliveryIsSuccess(t *testing.T) {
 	fake := newFakeSMTP(t, "", "", "")
 	fake.failRset = true
@@ -444,6 +476,30 @@ func TestSMTPSender_ClosesConnectionWhenQuitFails(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("SMTP peer did not observe connection closure")
 	}
+}
+
+func TestSMTPSender_SendHonorsContextDeadlineDuringStalledQuit(t *testing.T) {
+	fake := newFakeSMTP(t, "", "", "")
+	fake.stallQuit = true
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, From: "noreply@example.com",
+	})
+	sender.Timeout = 600 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	errs := sender.Send(ctx, []notify.Message{
+		{To: "a@example.com", Subject: "delivered", Text: "plain", HTML: "<p>html</p>"},
+	})
+	elapsed := time.Since(started)
+
+	require.Len(t, errs, 1)
+	assert.NoError(t, errs[0], "DATA 已被接受，QUIT 超时不得触发重试")
+	_, mails := fake.snapshot()
+	require.Len(t, mails, 1)
+	assert.Less(t, elapsed, 350*time.Millisecond, "完整 SMTP 会话不得越过调用者 context deadline")
 }
 
 func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {

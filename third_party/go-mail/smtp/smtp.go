@@ -63,6 +63,10 @@ type Client struct {
 	// keep a reference to the connection so it can be used to create a TLS connection later
 	conn net.Conn
 
+	// deadlineConn is the immutable underlying connection used to interrupt blocked I/O. STARTTLS
+	// wraps conn but continues reading from and writing to this connection.
+	deadlineConn net.Conn
+
 	// debug logging is enabled
 	debug bool
 
@@ -138,7 +142,7 @@ func NewClient(conn net.Conn, host string) (*Client, error) {
 		}
 		return nil, err
 	}
-	c := &Client{Text: text, conn: conn, serverName: host, localName: "localhost"}
+	c := &Client{Text: text, conn: conn, deadlineConn: conn, serverName: host, localName: "localhost"}
 	_, c.tls = conn.(*tls.Conn)
 	c.isConnected = true
 	c.ErrorHandlerRegistry = NewErrorHandlerRegistry()
@@ -680,16 +684,10 @@ func (c *Client) HasConnection() bool {
 
 // UpdateDeadline sets a new deadline on the SMTP connection with the specified timeout duration.
 func (c *Client) UpdateDeadline(timeout time.Duration) error {
-	return c.UpdateDeadlineAt(time.Now().Add(timeout))
-}
-
-// UpdateDeadlineAt sets an absolute deadline on the SMTP connection. net.Conn permits deadline
-// updates concurrently with blocked reads and writes, which lets callers interrupt in-flight I/O.
-func (c *Client) UpdateDeadlineAt(deadline time.Time) error {
-	if c.conn == nil {
+	if c.deadlineConn == nil {
 		return errors.New("smtp: client has no connection")
 	}
-	if err := c.conn.SetDeadline(deadline); err != nil {
+	if err := c.deadlineConn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("smtp: failed to update deadline: %w", err)
 	}
 	return nil

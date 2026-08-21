@@ -26,13 +26,25 @@ Removal: when a released upstream version closes both every post-connect setup e
 connection after a failed QUIT while preserving both errors, remove the root `replace`, delete
 this directory, upgrade the requirement, and retain both application EOF tests.
 
-## Patch: interrupt post-connect sends on context cancellation
+## Patch: bound the T6 SMTP session by context
 
-`client.go` adds `SendWithContext`, a synchronous send API that applies the caller's deadline to
-the active SMTP connection. A context cancellation advances the socket deadline and interrupts
-blocked SMTP reads or writes; it does not move sending into a background goroutine. `smtp/smtp.go`
-exposes the absolute-deadline update used for this interruption. The existing `Send`, per-message
-delivery state, aggregate errors, and connection shutdown behavior are unchanged.
+Source: the T6 outbox worker timeout review found that go-mail stopped using the caller context
+after TCP dial. A stalled greeting, send command, or QUIT could consume the worker's whole batch
+budget and leave no time to persist the failed attempt.
 
-Removal: when a released upstream version supports context cancellation throughout post-connect
-SMTP sends without leaving background delivery work, use that API and remove this patch.
+`client.go` applies the shorter dial-context deadline during post-connect setup and advances the
+raw connection deadline when that context is canceled. `smtp/smtp.go` stores the immutable
+underlying connection used for deadline updates, so STARTTLS can replace its protocol-facing
+connection without racing cancellation. `internal/notify/SMTPSender` uses the existing
+`DialToSMTPClientWithContext`, `SendWithSMTPClient`, `CloseWithSMTPClient`, and `UpdateDeadline`
+methods; one cancellation callback stays active through close. The fork adds no public API, and
+sending does not continue in a background goroutine.
+
+Application tests stall a real fake SMTP peer before greeting, during NOOP, and after DATA while
+QUIT waits. All three calls follow the caller deadline; the QUIT case remains successful because
+the server already accepted DATA. The worker timeout test verifies that the reserved parent
+deadline is sufficient to persist attempts and retry time.
+
+Removal: when a released upstream version lets one context bound setup, send, and close without
+background delivery, switch `SMTPSender` to that upstream path and remove this patch. Retain the
+three stalled-I/O tests and the worker timeout test.

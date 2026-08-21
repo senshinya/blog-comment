@@ -1228,11 +1228,21 @@ func (c *Client) DialToSMTPClientWithContext(ctxDial context.Context) (*smtp.Cli
 			_ = connection.Close()
 		}
 	}()
-
-	err = connection.SetDeadline(time.Now().Add(c.connTimeout))
+	deadline, _ := ctx.Deadline()
+	err = connection.SetDeadline(deadline)
 	if err != nil {
 		return nil, err
 	}
+	cancelApplied := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = connection.SetDeadline(time.Now())
+		close(cancelApplied)
+	})
+	defer func() {
+		if !stopCancel() {
+			<-cancelApplied
+		}
+	}()
 
 	client, err := smtp.NewClient(connection, c.host)
 	if err != nil {
@@ -1240,8 +1250,11 @@ func (c *Client) DialToSMTPClientWithContext(ctxDial context.Context) (*smtp.Cli
 	}
 	client.ErrorHandlerRegistry = c.ErrorHandlerRegistry
 
-	err = client.UpdateDeadline(c.connTimeout)
+	err = client.UpdateDeadline(time.Until(deadline))
 	if err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -1422,42 +1435,6 @@ func (c *Client) Send(messages ...*Msg) (returnErr error) {
 	c.sendMutex.Lock()
 	defer c.sendMutex.Unlock()
 	return c.SendWithSMTPClient(c.smtpClient, messages...)
-}
-
-// SendWithContext attempts to send one or more Msg while applying context cancellation and
-// deadlines to the active SMTP connection. Sending remains synchronous; cancellation interrupts
-// blocked network I/O by advancing the connection deadline.
-func (c *Client) SendWithContext(ctx context.Context, messages ...*Msg) (returnErr error) {
-	c.sendMutex.Lock()
-	defer c.sendMutex.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	c.mutex.RLock()
-	client := c.smtpClient
-	c.mutex.RUnlock()
-	if client == nil {
-		return c.SendWithSMTPClient(client, messages...)
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := client.UpdateDeadlineAt(deadline); err != nil {
-			return fmt.Errorf("failed to apply context deadline: %w", err)
-		}
-	}
-
-	cancelApplied := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = client.UpdateDeadlineAt(time.Now())
-		close(cancelApplied)
-	})
-	defer func() {
-		if !stopCancel() {
-			<-cancelApplied
-		}
-	}()
-
-	return c.SendWithSMTPClient(client, messages...)
 }
 
 // SendWithSMTPClient attempts to send one or more Msg using a provided smtp.Client with an
