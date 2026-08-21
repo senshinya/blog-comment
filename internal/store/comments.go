@@ -118,6 +118,16 @@ func (s *Store) GetCommentByNodeID(ctx context.Context, nodeID string) (*Comment
 	return scanComment(s.db.QueryRow(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.github_node_id = $1`, nodeID))
 }
 
+// LockCommentsForRerender 在整个重渲染期间阻止 comments 的并发写入。
+// 只能对 Store.Tx 回调收到的事务 Store 调用；锁持续到该事务提交或回滚。
+func (s *Store) LockCommentsForRerender(ctx context.Context) error {
+	if _, inTx := s.db.(pgx.Tx); !inTx {
+		return errors.New("LockCommentsForRerender 必须在 Store.Tx 内调用")
+	}
+	_, err := s.db.Exec(ctx, `LOCK TABLE comments IN SHARE ROW EXCLUSIVE MODE`)
+	return err
+}
+
 // ListCommentsAfter 按 id 升序分页读全部评论（含已删除），供 rerender 用。
 func (s *Store) ListCommentsAfter(ctx context.Context, afterID int64, limit int) ([]Comment, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+commentCols("c")+` FROM comments c WHERE c.id > $1 ORDER BY c.id LIMIT $2`, afterID, limit)

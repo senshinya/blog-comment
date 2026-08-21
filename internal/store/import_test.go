@@ -371,6 +371,18 @@ func TestListCommentsAfter_AndUpdateHTML(t *testing.T) {
 	assert.ErrorIs(t, s.UpdateCommentHTML(ctx, 9999, "x"), apperr.ErrNotFound)
 }
 
+func TestLockCommentsForRerender_RequiresTransaction(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+
+	err := s.LockCommentsForRerender(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Store.Tx")
+	require.NoError(t, s.Tx(ctx, func(tx *store.Store) error {
+		return tx.LockCommentsForRerender(ctx)
+	}))
+}
+
 func TestInsertReactionIfAbsent(t *testing.T) {
 	s := storetest.Open(t)
 	ctx := context.Background()

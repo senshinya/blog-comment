@@ -2,13 +2,18 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 
 	"github.com/senshinya/blog-comment/internal/markdown"
 	"github.com/senshinya/blog-comment/internal/store"
+)
+
+const (
+	defaultRerenderBatch = 500
+	// 单条记录同时载入 Markdown 与 HTML；一万条足够大，同时限制单批内存占用。
+	maxRerenderBatch = 10_000
 )
 
 // runRerender 分批用当前渲染管线重算全部评论的 body_html（含已删除），不改 edited_at。
@@ -19,12 +24,12 @@ func runRerender(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	fs := flag.NewFlagSet("rerender", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	batch := fs.Int("batch", 500, "每批条数")
+	batch := fs.Int("batch", defaultRerenderBatch, "每批条数（1-10000）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *batch <= 0 {
-		return errors.New("--batch 必须为正整数")
+	if *batch <= 0 || *batch > maxRerenderBatch {
+		return fmt.Errorf("--batch 必须在 1 到 %d 之间", maxRerenderBatch)
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("多余参数: %s", fs.Arg(0))
@@ -40,36 +45,44 @@ func runRerender(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer st.Close()
 
-	var after int64
 	total, updated := 0, 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
+	err = st.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.LockCommentsForRerender(ctx); err != nil {
+			return fmt.Errorf("锁定评论表: %w", err)
 		}
-		comments, err := st.ListCommentsAfter(ctx, after, *batch)
-		if err != nil {
-			return fmt.Errorf("读取评论: %w", err)
-		}
-		if len(comments) == 0 {
-			break
-		}
-		for _, comment := range comments {
-			changed, err := rerenderComment(ctx, st, comment)
-			if err != nil {
+		var after int64
+		for {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if changed {
-				updated++
+			comments, err := tx.ListCommentsAfter(ctx, after, *batch)
+			if err != nil {
+				return fmt.Errorf("读取评论: %w", err)
 			}
-			total++
-			after = comment.ID
+			if len(comments) == 0 {
+				return nil
+			}
+			for _, comment := range comments {
+				changed, err := rerenderComment(ctx, tx, comment)
+				if err != nil {
+					return err
+				}
+				if changed {
+					updated++
+				}
+				total++
+				after = comment.ID
+			}
+			if _, err := fmt.Fprintf(stdout, "已处理 %d 条…\n", total); err != nil {
+				return fmt.Errorf("写 rerender 进度: %w", err)
+			}
 		}
-		if _, err := fmt.Fprintf(stdout, "已处理 %d 条…\n", total); err != nil {
-			return fmt.Errorf("写 rerender 进度: %w", err)
-		}
+	})
+	if err != nil {
+		return err
 	}
 	if _, err := fmt.Fprintf(stdout, "rerender 完成：共 %d 条，更新 %d 条\n", total, updated); err != nil {
-		return fmt.Errorf("写 rerender 汇总: %w", err)
+		return fmt.Errorf("写 rerender 汇总失败（数据库更新已提交，可安全重跑）: %w", err)
 	}
 	return nil
 }

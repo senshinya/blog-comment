@@ -124,14 +124,16 @@ blog-comment import-giscus \
 
 ## 重新渲染评论
 
-Markdown 渲染或消毒规则变化后，使用 `rerender` 按当前规则重新生成全部评论（包括已软删除评论）的 `body_html`。命令只需要 `DATABASE_URL`；`--batch` 控制每批读取条数，默认 500。
+Markdown 渲染或消毒规则变化后，使用 `rerender` 按当前规则重新生成全部评论（包括已软删除评论）的 `body_html`。命令只需要 `DATABASE_URL`；`--batch` 控制每批读取条数，默认 500，范围为 1–10000。
 
 ```bash
 export DATABASE_URL="postgres://$USER@localhost:5432/blog_comment?sslmode=disable"
 blog-comment rerender --batch 500
 ```
 
-命令只写入 HTML 确实变化的评论，不改 `body_md` 或 `edited_at`，并在每批后打印进度。每条更新独立提交，因此中断时已完成的更新会保留；再次运行会跳过已经符合当前规则的评论，可安全重跑。
+命令只写入 HTML 确实变化的评论，不改 `body_md` 或 `edited_at`，并在每批后打印进度。整个扫描与更新在同一事务中进行，并持有 `comments` 写锁：它会先等待正在执行的评论写入完成，随后阻塞新的评论发布、编辑、删除及其他 rerender，直到整次操作提交。应先确认所有应用实例都已使用新渲染规则，并优先在维护窗口执行；期间评论写请求可能等待或超时。
+
+渲染、数据库、上下文或进度输出出错都会回滚全部更新。最终汇总在事务提交后输出；若只有最终汇总写入失败，命令会明确提示数据库已提交。再次运行会跳过已经符合当前规则的评论，可安全重跑。
 
 ## 测试
 

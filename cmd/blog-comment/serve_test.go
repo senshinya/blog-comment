@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
@@ -20,4 +21,48 @@ func TestBuildNotify(t *testing.T) {
 	require.NotNil(t, n)
 	require.NotNil(t, w)
 	assert.NotPanics(t, n.Wake, "Notifier 的 Wake 已接到 worker")
+}
+
+func TestRunServe_DatabaseErrorDoesNotLeakConfiguration(t *testing.T) {
+	const secret = "serve-database-secret"
+	setServeEnv(t, "postgres://db.example.invalid/blog?connect_timeout="+secret)
+	previousLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	err := runServe(context.Background(), nil, io.Discard)
+	require.Error(t, err)
+	assert.Equal(t, "连接数据库失败（检查 DATABASE_URL 与数据库状态）", err.Error())
+	assert.NotContains(t, err.Error(), secret)
+	assert.NotContains(t, err.Error(), "db.example.invalid")
+	assert.NotContains(t, err.Error(), "connect_timeout")
+}
+
+func setServeEnv(t *testing.T, databaseURL string) {
+	t.Helper()
+	env := map[string]string{
+		"DATABASE_URL":         databaseURL,
+		"SESSION_SECRET":       "0123456789abcdef0123456789abcdef",
+		"GITHUB_CLIENT_ID":     "id",
+		"GITHUB_CLIENT_SECRET": "secret",
+		"GITHUB_BASE_URL":      "",
+		"GITHUB_API_BASE_URL":  "",
+		"SITE_ORIGIN":          "https://blog.example.com",
+		"PUBLIC_URL":           "https://comments.example.com",
+		"OWNER_GITHUB_ID":      "1",
+		"OWNER_EMAIL":          "",
+		"SMTP_HOST":            "smtp.example.com",
+		"SMTP_PORT":            "587",
+		"SMTP_USERNAME":        "user",
+		"SMTP_PASSWORD":        "password",
+		"SMTP_FROM":            "Blog <noreply@example.com>",
+		"COOKIE_SECURE":        "true",
+		"ENV":                  "production",
+		"LISTEN_ADDR":          ":0",
+		"AUTO_MIGRATE":         "false",
+		"LOG_LEVEL":            "info",
+		"TRUSTED_PROXIES":      "",
+	}
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
 }

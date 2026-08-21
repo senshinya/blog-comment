@@ -36,7 +36,7 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log)
 
-	st, err := store.New(ctx, cfg.DatabaseURL)
+	st, err := openCommandDatabase(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
