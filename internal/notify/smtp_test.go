@@ -1,0 +1,302 @@
+package notify_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"mime"
+	"net"
+	stdmail "net/mail"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/senshinya/blog-comment/internal/config"
+	"github.com/senshinya/blog-comment/internal/notify"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type fakeSMTP struct {
+	listener net.Listener
+	reject   string
+
+	mu       sync.Mutex
+	conns    int
+	open     []net.Conn
+	mails    []string
+	handlers sync.WaitGroup
+}
+
+func newFakeSMTP(t *testing.T, reject string) *fakeSMTP {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	fake := &fakeSMTP{listener: listener, reject: reject}
+	fake.handlers.Add(1)
+	go func() {
+		defer fake.handlers.Done()
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				if !errors.Is(acceptErr, net.ErrClosed) {
+					t.Errorf("accept SMTP connection: %v", acceptErr)
+				}
+				return
+			}
+
+			fake.mu.Lock()
+			fake.conns++
+			fake.open = append(fake.open, conn)
+			fake.mu.Unlock()
+
+			fake.handlers.Add(1)
+			go func() {
+				defer fake.handlers.Done()
+				fake.handle(t, conn)
+			}()
+		}
+	}()
+
+	t.Cleanup(func() {
+		require.NoError(t, listener.Close())
+		fake.mu.Lock()
+		for _, conn := range fake.open {
+			_ = conn.Close()
+		}
+		fake.mu.Unlock()
+		fake.handlers.Wait()
+	})
+
+	return fake
+}
+
+func (f *fakeSMTP) address(t *testing.T) (string, int) {
+	t.Helper()
+	host, portText, err := net.SplitHostPort(f.listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+	return host, port
+}
+
+func (f *fakeSMTP) snapshot() (int, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conns, append([]string(nil), f.mails...)
+}
+
+func (f *fakeSMTP) handle(t *testing.T, conn net.Conn) {
+	t.Helper()
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+	writer := bufio.NewWriter(conn)
+	write := func(response string) bool {
+		if _, err := writer.WriteString(response); err != nil {
+			return false
+		}
+		return writer.Flush() == nil
+	}
+
+	if !write("220 fake SMTP ready\r\n") {
+		return
+	}
+
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		command := strings.TrimRight(line, "\r\n")
+		upper := strings.ToUpper(command)
+
+		switch {
+		case strings.HasPrefix(upper, "EHLO "), strings.HasPrefix(upper, "HELO "):
+			if !write("250-fake\r\n250-AUTH PLAIN CRAM-MD5\r\n250 OK\r\n") {
+				return
+			}
+		case upper == "AUTH CRAM-MD5":
+			if !write("334 PDEyMzQuNTY3OEBmYWtlPg==\r\n") {
+				return
+			}
+			if _, err := reader.ReadString('\n'); err != nil {
+				return
+			}
+			if !write("235 authenticated\r\n") {
+				return
+			}
+		case strings.HasPrefix(upper, "AUTH "):
+			if !write("235 authenticated\r\n") {
+				return
+			}
+		case strings.HasPrefix(upper, "RCPT "):
+			if f.reject != "" && strings.Contains(command, f.reject) {
+				if !write("550 rejected\r\n") {
+					return
+				}
+				continue
+			}
+			if !write("250 OK\r\n") {
+				return
+			}
+		case upper == "DATA":
+			if !write("354 end with <CRLF>.<CRLF>\r\n") {
+				return
+			}
+			var data strings.Builder
+			for {
+				dataLine, readErr := reader.ReadString('\n')
+				if readErr != nil {
+					return
+				}
+				if dataLine == ".\r\n" || dataLine == ".\n" {
+					break
+				}
+				if strings.HasPrefix(dataLine, "..") {
+					dataLine = dataLine[1:]
+				}
+				data.WriteString(dataLine)
+			}
+			f.mu.Lock()
+			f.mails = append(f.mails, data.String())
+			f.mu.Unlock()
+			if !write("250 queued\r\n") {
+				return
+			}
+		case upper == "QUIT":
+			_ = write("221 bye\r\n")
+			return
+		case strings.HasPrefix(upper, "MAIL "), upper == "RSET", upper == "NOOP":
+			if !write("250 OK\r\n") {
+				return
+			}
+		default:
+			t.Errorf("unexpected SMTP command %q", command)
+			if !write("250 OK\r\n") {
+				return
+			}
+		}
+	}
+}
+
+func TestSMTPSender_SendsBatchOverOneConnection(t *testing.T) {
+	fake := newFakeSMTP(t, "")
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, Username: "u", Password: "p",
+		From: "信也のブログ <noreply@example.com>",
+	})
+	assert.Equal(t, 10*time.Second, sender.Timeout)
+	sender.Timeout = 5 * time.Second
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{
+			To: "a@example.com", Subject: "第一封", Text: "t1", HTML: "<p>h1</p>",
+			Headers: map[string]string{"Reply-To": "alice@example.com"},
+		},
+		{
+			To: "b@example.com", Subject: "second", Text: "t2", HTML: "<p>h2</p>",
+			Headers: map[string]string{
+				"List-Unsubscribe":      "<https://comment.example.com/unsubscribe?token=x>",
+				"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+			},
+		},
+	})
+
+	require.Len(t, errs, 2)
+	assert.NoError(t, errs[0])
+	assert.NoError(t, errs[1])
+	connections, mails := fake.snapshot()
+	assert.Equal(t, 1, connections)
+	require.Len(t, mails, 2)
+
+	first, err := stdmail.ReadMessage(strings.NewReader(mails[0]))
+	require.NoError(t, err)
+	decodedSubject, err := new(mime.WordDecoder).DecodeHeader(first.Header.Get("Subject"))
+	require.NoError(t, err)
+	assert.Equal(t, "第一封", decodedSubject)
+	assert.Equal(t, "<alice@example.com>", first.Header.Get("Reply-To"))
+	assert.Contains(t, first.Header.Get("Content-Type"), "multipart/alternative")
+	assert.Contains(t, mails[0], "t1")
+	assert.Contains(t, mails[0], "<p>h1</p>")
+
+	second, err := stdmail.ReadMessage(strings.NewReader(mails[1]))
+	require.NoError(t, err)
+	assert.Equal(t, "second", second.Header.Get("Subject"))
+	assert.Equal(t, "<https://comment.example.com/unsubscribe?token=x>", second.Header.Get("List-Unsubscribe"))
+	assert.Equal(t, "List-Unsubscribe=One-Click", second.Header.Get("List-Unsubscribe-Post"))
+	assert.Empty(t, second.Header.Get("Reply-To"))
+	assert.Contains(t, mails[1], "t2")
+	assert.Contains(t, mails[1], "<p>h2</p>")
+}
+
+func TestSMTPSender_PerMessageFailure(t *testing.T) {
+	fake := newFakeSMTP(t, "bad@example.com")
+	host, port := fake.address(t)
+	sender := notify.NewSMTPSender(config.SMTP{
+		Host: host, Port: port, Username: "u", Password: "p", From: "noreply@example.com",
+	})
+	sender.Timeout = 5 * time.Second
+
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "bad@example.com", Subject: "bad", Text: "bad", HTML: "<p>bad</p>"},
+		{To: "good@example.com", Subject: "good", Text: "good", HTML: "<p>good</p>"},
+	})
+
+	require.Len(t, errs, 2)
+	assert.Error(t, errs[0])
+	assert.NoError(t, errs[1])
+	connections, mails := fake.snapshot()
+	assert.Equal(t, 1, connections)
+	require.Len(t, mails, 1)
+	assert.Contains(t, mails[0], "good@example.com")
+}
+
+func TestSMTPSender_ConnectFailureFailsAll(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	host, portText, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+
+	sender := notify.NewSMTPSender(config.SMTP{Host: host, Port: port, From: "noreply@example.com"})
+	sender.Timeout = time.Second
+	errs := sender.Send(context.Background(), []notify.Message{
+		{To: "a@example.com", Subject: "a", Text: "a", HTML: "<p>a</p>"},
+		{To: "b@example.com", Subject: "b", Text: "b", HTML: "<p>b</p>"},
+	})
+
+	require.Len(t, errs, 2)
+	assert.Error(t, errs[0])
+	assert.Error(t, errs[1])
+	assert.Contains(t, errs[0].Error(), "连接 SMTP")
+}
+
+func TestMemorySender(t *testing.T) {
+	memory := &notify.MemorySender{FailTo: map[string]error{"bad@x.com": assert.AnError}}
+	errs := memory.Send(context.Background(), []notify.Message{
+		{To: "ok@x.com", Subject: "ok"},
+		{To: "bad@x.com", Subject: "bad"},
+	})
+
+	require.Len(t, errs, 2)
+	assert.NoError(t, errs[0])
+	assert.ErrorIs(t, errs[1], assert.AnError)
+	assert.Equal(t, 1, memory.Count())
+	require.Len(t, memory.Sent, 1)
+	assert.Equal(t, "ok@x.com", memory.Sent[0].To)
+
+	memory.FailAll = fmt.Errorf("all failed")
+	errs = memory.Send(context.Background(), []notify.Message{{To: "later@x.com"}})
+	require.Len(t, errs, 1)
+	assert.EqualError(t, errs[0], "all failed")
+	assert.Equal(t, 1, memory.Count())
+}
