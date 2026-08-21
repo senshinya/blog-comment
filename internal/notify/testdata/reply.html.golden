@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><body style="margin:0;padding:24px;background:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#24292f;">
+<div style="max-width:640px;margin:0 auto;background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:24px;">
+  <p style="margin:0 0 16px;font-size:15px;line-height:1.6;">
+    <a href="https://github.com/alice" style="color:#0969da;text-decoration:none;font-weight:600;">Alice</a>
+    于 2026-08-21 10:30 (UTC&#43;8) 回复了你在《关于 Go 的并发》的评论。
+  </p>
+  <p style="margin:0 0 4px;font-size:13px;color:#57606a;">你的评论：</p>
+  <blockquote style="margin:0 0 16px;padding:8px 12px;border-left:3px solid #d0d7de;color:#57606a;font-size:14px;line-height:1.6;">我觉得 channel 更清晰 &amp; 更安全</blockquote>
+  <div style="font-size:15px;line-height:1.7;word-break:break-word;"><p><strong>同意</strong>，不过 &lt;b&gt;注意&lt;/b&gt; 这里。</p></div>
+  <p style="margin:24px 0 0;"><a href="https://blog.example.com/posts/go-concurrency#comment-42" style="display:inline-block;padding:8px 14px;background:#1f883d;color:#fff;border-radius:6px;text-decoration:none;font-size:14px;">查看回复</a></p>
+  <p style="margin:32px 0 0;padding-top:16px;border-top:1px solid #d8dee4;font-size:12px;color:#6e7781;line-height:1.6;">
+    不想再收到回复通知？<a href="https://comment.example.com/unsubscribe?token=abc" style="color:#6e7781;">退订</a> · 也可在评论区的通知开关中关闭。
+  </p>
+</div>
+</body></html>

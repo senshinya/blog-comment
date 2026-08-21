@@ -1,0 +1,13 @@
+{{.AuthorName}} 于 {{.Time}} 回复了你在《{{.Title}}》的评论。
+
+你的评论：
+> {{.ParentQuote}}
+
+回复内容：
+{{.BodyMD}}
+
+查看：{{.Link}}
+
+——
+不想再收到回复通知？退订：{{.UnsubscribeURL}}
+也可在评论区的通知开关中关闭。

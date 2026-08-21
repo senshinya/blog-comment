@@ -1,0 +1,9 @@
+{{.AuthorName}}（{{.AuthorURL}}）于 {{.Time}}{{if .IsReply}} 回复了 {{.ParentAuthorName}} 在《{{.Title}}》下的评论{{else}} 在《{{.Title}}》下发表了评论{{end}}。
+{{if .IsReply}}
+被回复的评论：
+> {{.ParentQuote}}
+{{end}}
+评论内容：
+{{.BodyMD}}
+
+查看：{{.Link}}
