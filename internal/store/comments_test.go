@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/notify"
 	"github.com/senshinya/blog-comment/internal/store"
 	"github.com/senshinya/blog-comment/internal/store/storetest"
 )
@@ -123,22 +126,142 @@ func TestRestoreCommentAfterBulkDeleteCancelsHistoricalOutbox(t *testing.T) {
 	u := mkUser(t, s, 14)
 	pg := mkPage(t, s, "/restore-bulk-mail")
 	comment := insert(t, s, store.InsertCommentParams{PageID: pg.ID, UserID: u.ID})
-	inserted, err := s.EnqueueEmail(ctx, store.EnqueueEmailParams{
-		ToEmail: "reader@example.com", Subject: "subject", BodyText: "body", BodyHTML: "<p>body</p>",
-		Kind: "reply", CommentID: &comment.ID, NextAttemptAt: time.Now(),
-	})
+	now := time.Now()
+	for _, params := range []store.EnqueueEmailParams{
+		{ToEmail: "pending@example.com", Subject: "pending", BodyText: "body", BodyHTML: "<p>body</p>", Kind: "reply", CommentID: &comment.ID, NextAttemptAt: now},
+		{ToEmail: "dead@example.com", Subject: "dead", BodyText: "body", BodyHTML: "<p>body</p>", Kind: "owner_new_comment", CommentID: &comment.ID, NextAttemptAt: now},
+	} {
+		inserted, enqueueErr := s.EnqueueEmail(ctx, params)
+		require.NoError(t, enqueueErr)
+		require.True(t, inserted)
+	}
+	before, err := s.ListOutboxByComment(ctx, comment.ID)
 	require.NoError(t, err)
-	require.True(t, inserted)
+	require.Len(t, before, 2)
+	for _, email := range before {
+		if email.ToEmail == "dead@example.com" {
+			require.NoError(t, s.MarkEmailFailed(ctx, email.ID, "failed", now, true))
+		}
+	}
 	require.NoError(t, s.Tx(ctx, func(tx *store.Store) error {
 		_, deleteErr := tx.SoftDeleteUserComments(ctx, u.ID)
 		return deleteErr
 	}))
 
 	require.NoError(t, s.RestoreComment(ctx, comment.ID))
+	assert.ErrorIs(t, s.RestoreComment(ctx, comment.ID), apperr.ErrConflict)
 	outbox, err := s.ListOutboxByComment(ctx, comment.ID)
 	require.NoError(t, err)
-	require.Len(t, outbox, 1)
-	assert.Equal(t, "cancelled", outbox[0].Status)
+	require.Len(t, outbox, 2)
+	for _, email := range outbox {
+		assert.Equal(t, "cancelled", email.Status, email.ToEmail)
+	}
+}
+
+func TestRestoreCommentRacesWorkerWithoutDeadlockOrHistoricalSend(t *testing.T) {
+	for _, first := range []string{"restore", "worker"} {
+		t.Run(first+" first", func(t *testing.T) {
+			base := storetest.Open(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			t.Cleanup(cancel)
+			blocker := openCommentTestStore(t, ctx, "restore_worker_blocker_"+first)
+			restoreApplication := "restore_worker_restore_" + first
+			workerApplication := "restore_worker_worker_" + first
+			restoreStore := openCommentTestStore(t, ctx, restoreApplication)
+			workerStore := openCommentTestStore(t, ctx, workerApplication)
+
+			user := mkUser(t, base, 100)
+			page := mkPage(t, base, "/restore-worker-"+first)
+			comment := insert(t, base, store.InsertCommentParams{PageID: page.ID, UserID: user.ID})
+			now := time.Now()
+			inserted, err := base.EnqueueEmail(ctx, store.EnqueueEmailParams{
+				ToEmail: "reader@example.com", Subject: "subject", BodyText: "body", BodyHTML: "<p>body</p>",
+				Kind: "reply", CommentID: &comment.ID, NextAttemptAt: now.Add(-time.Second),
+			})
+			require.NoError(t, err)
+			require.True(t, inserted)
+			require.NoError(t, base.SoftDeleteComment(ctx, comment.ID))
+			outbox, err := base.ListOutboxByComment(ctx, comment.ID)
+			require.NoError(t, err)
+			require.Len(t, outbox, 1)
+
+			locked := make(chan struct{})
+			release := make(chan struct{})
+			blockerDone := make(chan error, 1)
+			go func() {
+				blockerDone <- blocker.Tx(ctx, func(tx *store.Store) error {
+					var id int64
+					if lockErr := tx.QueryRow(ctx, `SELECT id FROM comments WHERE id = $1 FOR UPDATE`, comment.ID).Scan(&id); lockErr != nil {
+						return lockErr
+					}
+					close(locked)
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}()
+			select {
+			case <-locked:
+			case <-ctx.Done():
+				t.Fatal("blocker did not acquire comment lock")
+			}
+
+			sender := &notify.MemorySender{}
+			worker := notify.NewWorker(workerStore, sender, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			worker.Now = func() time.Time { return now }
+			restoreDone := make(chan error, 1)
+			type workerResult struct {
+				claimed int
+				err     error
+			}
+			workerDone := make(chan workerResult, 1)
+			startRestore := func() { go func() { restoreDone <- restoreStore.RestoreComment(ctx, comment.ID) }() }
+			startWorker := func() {
+				go func() {
+					claimed, runErr := worker.RunOnce(ctx)
+					workerDone <- workerResult{claimed: claimed, err: runErr}
+				}()
+			}
+			workerFinished := false
+			if first == "restore" {
+				startRestore()
+				waitForCommentTestLock(t, ctx, base, restoreApplication)
+				startWorker()
+				select {
+				case result := <-workerDone:
+					require.NoError(t, result.err)
+					assert.Zero(t, result.claimed, "worker must skip the outbox row locked by restore")
+					workerFinished = true
+				case <-ctx.Done():
+					t.Fatal("worker did not skip restore-locked outbox row")
+				}
+			} else {
+				startWorker()
+				waitForCommentTestLock(t, ctx, base, workerApplication)
+				startRestore()
+				waitForCommentTestLock(t, ctx, base, restoreApplication)
+			}
+
+			close(release)
+			require.NoError(t, <-blockerDone)
+			require.NoError(t, <-restoreDone)
+			if !workerFinished {
+				result := <-workerDone
+				require.NoError(t, result.err)
+				assert.Equal(t, 1, result.claimed)
+			}
+			assert.Zero(t, sender.Count(), "restoring a deleted comment must never send historical mail")
+			storedComment, err := base.GetComment(ctx, comment.ID)
+			require.NoError(t, err)
+			assert.False(t, storedComment.Deleted())
+			storedEmail, err := base.GetOutboxEmail(ctx, outbox[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, "cancelled", storedEmail.Status)
+		})
+	}
 }
 
 func TestRestoreLiveCommentConflictDoesNotCancelOutbox(t *testing.T) {
