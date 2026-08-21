@@ -225,12 +225,12 @@ func TestGitHub_AdminInvalidStateHasNoSideEffects(t *testing.T) {
 		{
 			name: "tampered signature",
 			mutate: func(_ *oauthEnv, ck *http.Cookie) {
-				last := len(ck.Value) - 1
+				signatureStart := strings.IndexByte(ck.Value, '.') + 1
 				replacement := byte('A')
-				if ck.Value[last] == replacement {
+				if ck.Value[signatureStart] == replacement {
 					replacement = 'B'
 				}
-				ck.Value = ck.Value[:last] + string(replacement)
+				ck.Value = ck.Value[:signatureStart] + string(replacement) + ck.Value[signatureStart+1:]
 			},
 		},
 		{
