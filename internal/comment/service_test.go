@@ -213,6 +213,39 @@ func TestCreate_NotifierInTransaction(t *testing.T) {
 	assert.Equal(t, root.ID, rec.events[1].Parent.ID)
 }
 
+type wakingNotifier struct {
+	comment.NopNotifier
+	wakes int
+	fail  bool
+}
+
+func (w *wakingNotifier) CommentCreated(context.Context, *store.Store, comment.CreatedEvent) error {
+	if w.fail {
+		return errors.New("enqueue failed")
+	}
+	return nil
+}
+
+func (w *wakingNotifier) Wake() { w.wakes++ }
+
+func TestCreate_WakesNotifierOnlyAfterCommit(t *testing.T) {
+	n := &wakingNotifier{}
+	svc, st := newService(t, n)
+	ctx := context.Background()
+	u := mkUser(t, st, 1)
+	_, err := svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/p", BodyMD: "a"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n.wakes)
+	n.fail = true
+	svc.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	_, err = svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/p", BodyMD: "b"})
+	require.Error(t, err)
+	assert.Equal(t, 1, n.wakes, "事务回滚不唤醒")
+	cnt, err := st.CountPageComments(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, cnt, "失败的创建已回滚")
+}
+
 func TestThread_PaginationAndViews(t *testing.T) {
 	svc, st := newService(t, nil)
 	ctx := context.Background()

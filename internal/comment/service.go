@@ -43,6 +43,9 @@ type NopNotifier struct{}
 
 func (NopNotifier) CommentCreated(context.Context, *store.Store, CreatedEvent) error { return nil }
 
+// Waker 是 Notifier 的可选扩展：Create 在事务提交成功后调用 Wake，用于唤醒发送 worker。
+type Waker interface{ Wake() }
+
 type Service struct {
 	store         *store.Store
 	notifier      Notifier
@@ -148,6 +151,9 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	})
 	if err != nil {
 		return nil, err
+	}
+	if waker, ok := s.notifier.(Waker); ok {
+		waker.Wake()
 	}
 	return s.view(store.CommentWithUser{Comment: *created, Author: *v.User}, v, nil, nil), nil
 }
