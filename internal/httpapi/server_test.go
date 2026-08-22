@@ -128,7 +128,7 @@ func TestTrustedSiteOrigin_CannotUseOwnerPowersOnPublicAPI(t *testing.T) {
 	_, authorCookie := e.loginAs(42, "author")
 	_, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
 
-	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "keep"}, authorCookie)
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "keep", "subscribe_page": false}, authorCookie)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	commentID := int64(decodeJSON[map[string]any](t, w)["id"].(float64))
 	commentPath := fmt.Sprintf("/api/comments/%d", commentID)

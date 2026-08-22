@@ -16,7 +16,7 @@ func TestCreateComment(t *testing.T) {
 	e := newTestEnv(t)
 	_, ck := e.loginAs(1, "alice")
 
-	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "title": "帖子", "body_md": "**hi**"}, ck)
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "title": "帖子", "body_md": "**hi**", "subscribe_page": false}, ck)
 	require.Equal(t, 201, w.Code, w.Body.String())
 	body := decodeJSON[map[string]any](t, w)
 	assert.Greater(t, body["id"].(float64), 0.0)
@@ -39,13 +39,13 @@ func TestCreateComment_Errors(t *testing.T) {
 	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "x"})
 	assert.Equal(t, 401, w.Code)
 
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "nope", "body_md": "x"}, ck)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "nope", "body_md": "x", "subscribe_page": false}, ck)
 	assert.Equal(t, 400, w.Code)
 	assert.Equal(t, "validation", errCode(t, w))
 
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "1"}, ck)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "1", "subscribe_page": false}, ck)
 	require.Equal(t, 201, w.Code)
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "2"}, ck)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "2", "subscribe_page": false}, ck)
 	assert.Equal(t, 429, w.Code)
 	assert.Equal(t, "rate_limited", errCode(t, w))
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
@@ -68,8 +68,51 @@ func TestPreviewComment_AuthRenderingAndIndependentRateLimit(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, w.Code)
 
 	e.comments.Now = func() time.Time { return fixed.Add(time.Hour) }
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/preview-independent", "body_md": "published"}, cookie)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/preview-independent", "body_md": "published", "subscribe_page": false}, cookie)
 	require.Equal(t, http.StatusCreated, w.Code, "preview limiter must not consume publish quota: %s", w.Body.String())
+}
+
+func TestPageSubscription_HTTPDesiredStateAndGuards(t *testing.T) {
+	e := newTestEnv(t)
+	user, cookie := e.loginAs(7620, "subscriber")
+
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/missing-desired", "body_md": "x"}, cookie)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, "subscribe_page", decodeJSON[errorBody](t, w).Error.Field)
+
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{
+		"key": "/subscription-http", "title": "Subscription", "body_md": "x", "subscribe_page": true,
+	}, cookie)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/subscription-http", nil, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	thread := decodeJSON[map[string]any](t, w)
+	assert.Equal(t, true, thread["page"].(map[string]any)["viewer_subscribed"])
+
+	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{
+		"key": "/subscription-http", "subscribed": false,
+	}, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, false, decodeJSON[map[string]any](t, w)["subscribed"])
+
+	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{
+		"key": "/new-subscription", "title": "New", "subscribed": true,
+	}, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	page, err := e.store.GetPageByKey(context.Background(), "/new-subscription")
+	require.NoError(t, err)
+	subscribed, err := e.store.IsPageSubscribed(context.Background(), user.ID, page.ID)
+	require.NoError(t, err)
+	assert.True(t, subscribed)
+
+	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{"key": "/x", "subscribed": true})
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	w = e.doFrom(http.MethodPut, "/api/pages/subscription", map[string]any{"key": "/x", "subscribed": true}, "https://evil.example", cookie)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	_, err = e.store.BanUser(context.Background(), user.ID, "")
+	require.NoError(t, err)
+	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{"key": "/x", "subscribed": true}, cookie)
+	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestThread_InvalidUTF8Key(t *testing.T) {
@@ -83,7 +126,7 @@ func TestThreadAndCounts(t *testing.T) {
 	e := newTestEnv(t)
 	alice, ck := e.loginAs(1, "alice")
 
-	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "title": "T", "body_md": "root"}, ck)
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "title": "T", "body_md": "root", "subscribe_page": false}, ck)
 	require.Equal(t, 201, w.Code)
 	root := decodeJSON[map[string]any](t, w)
 	rootID := int64(root["id"].(float64))
@@ -138,7 +181,7 @@ func TestThreadOrderAndFocusHTTP(t *testing.T) {
 	var ids []int64
 	for i := range 3 {
 		w := e.do(http.MethodPost, "/api/comments", map[string]any{
-			"key": "/focus-http", "title": "Focus", "body_md": fmt.Sprintf("root-%d", i),
+			"key": "/focus-http", "title": "Focus", "body_md": fmt.Sprintf("root-%d", i), "subscribe_page": false,
 		}, cookie)
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 		ids = append(ids, int64(decodeJSON[map[string]any](t, w)["id"].(float64)))
@@ -167,7 +210,7 @@ func TestEditAndDeleteComment(t *testing.T) {
 	_, bob := e.loginAs(2, "bob")
 	_, owner := e.loginAs(e.cfg.OwnerGitHubID, "owner")
 
-	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "v1"}, alice)
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "v1", "subscribe_page": false}, alice)
 	require.Equal(t, 201, w.Code)
 	id := int64(decodeJSON[map[string]any](t, w)["id"].(float64))
 	path := fmt.Sprintf("/api/comments/%d", id)

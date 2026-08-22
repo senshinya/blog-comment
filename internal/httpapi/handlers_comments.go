@@ -12,10 +12,11 @@ import (
 )
 
 type createCommentRequest struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	ParentID *int64 `json:"parent_id"`
-	BodyMD   string `json:"body_md"`
+	Key           string `json:"key"`
+	Title         string `json:"title"`
+	ParentID      *int64 `json:"parent_id"`
+	BodyMD        string `json:"body_md"`
+	SubscribePage *bool  `json:"subscribe_page"`
 }
 
 type previewCommentRequest struct {
@@ -50,14 +51,45 @@ func (h *handlers) createComment(c *gin.Context) {
 		writeError(c, apperr.Invalid("body", "JSON 格式错误"))
 		return
 	}
+	if req.SubscribePage == nil {
+		writeError(c, apperr.Invalid("subscribe_page", "必须是布尔值"))
+		return
+	}
 	view, err := h.comments.Create(c.Request.Context(), auth.ViewerFrom(c), comment.CreateParams{
-		Key: req.Key, Title: req.Title, ParentID: req.ParentID, BodyMD: req.BodyMD,
+		Key: req.Key, Title: req.Title, ParentID: req.ParentID, BodyMD: req.BodyMD, SubscribePage: *req.SubscribePage,
 	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, view)
+}
+
+type pageSubscriptionRequest struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Subscribed *bool  `json:"subscribed"`
+}
+
+// PUT /api/pages/subscription
+func (h *handlers) putPageSubscription(c *gin.Context) {
+	var req pageSubscriptionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, apperr.Invalid("body", "JSON 格式错误"))
+		return
+	}
+	if req.Subscribed == nil {
+		writeError(c, apperr.Invalid("subscribed", "必须是布尔值"))
+		return
+	}
+	subscribed, err := h.comments.SubscribePage(
+		c.Request.Context(), auth.ViewerFrom(c), req.Key, req.Title, *req.Subscribed,
+	)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"subscribed": subscribed})
 }
 
 // GET /api/pages/thread?key=&cursor=&limit=

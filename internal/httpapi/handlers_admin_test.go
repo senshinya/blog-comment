@@ -26,7 +26,7 @@ func TestAdminBanFlow(t *testing.T) {
 	assert.Equal(t, 401, w.Code)
 
 	// 博主封禁并删评论
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/p", "body_md": "spam"}, aliceCk)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/p", "body_md": "spam", "subscribe_page": false}, aliceCk)
 	require.Equal(t, 201, w.Code)
 	w = e.do(http.MethodPost, banPath, map[string]any{"reason": "刷屏", "delete_comments": true}, ownerCk)
 	require.Equal(t, 200, w.Code, w.Body.String())
@@ -36,7 +36,7 @@ func TestAdminBanFlow(t *testing.T) {
 	_, hasEmail := body["email"]
 	assert.True(t, hasEmail, "owner 管理接口返回完整邮箱字段")
 
-	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/p", "body_md": "again"}, aliceCk)
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/p", "body_md": "again", "subscribe_page": false}, aliceCk)
 	assert.Equal(t, 403, w.Code)
 	assert.Equal(t, "banned", errCode(t, w))
 

@@ -60,10 +60,11 @@ func NewService(st *store.Store, n Notifier, ownerGitHubID int64) *Service {
 }
 
 type CreateParams struct {
-	Key      string
-	Title    string
-	ParentID *int64
-	BodyMD   string
+	Key           string
+	Title         string
+	ParentID      *int64
+	BodyMD        string
+	SubscribePage bool
 }
 
 // NormalizeBody trims a comment body and enforces the canonical body_md rune limit.
@@ -142,6 +143,9 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 		if err != nil {
 			return err
 		}
+		if err := tx.SetPageSubscription(ctx, author.ID, page.ID, p.SubscribePage); err != nil {
+			return err
+		}
 		var parent *store.Comment
 		depth := 0
 		if p.ParentID != nil {
@@ -177,6 +181,52 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 		waker.Wake()
 	}
 	return s.view(store.CommentWithUser{Comment: *created, Author: *author}, v, nil, nil), nil
+}
+
+// SubscribePage 把当前用户对单篇讨论的订阅设置为 desired state。
+func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey, rawTitle string, subscribed bool) (bool, error) {
+	if !v.LoggedIn() {
+		return false, apperr.ErrUnauthorized
+	}
+	if v.Banned() {
+		return false, apperr.ErrBanned
+	}
+	key, err := NormalizeKey(rawKey)
+	if err != nil {
+		return false, err
+	}
+	title, err := validateTitle(rawTitle)
+	if err != nil {
+		return false, err
+	}
+	result := false
+	err = s.store.Tx(ctx, func(tx *store.Store) error {
+		user, err := tx.LockUserForUpdate(ctx, v.User.ID)
+		if err != nil {
+			return err
+		}
+		if user.Banned() {
+			return apperr.ErrBanned
+		}
+		var page *store.Page
+		if subscribed {
+			page, err = tx.UpsertPage(ctx, key, title)
+		} else {
+			page, err = tx.GetPageByKey(ctx, key)
+			if errors.Is(err, apperr.ErrNotFound) {
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.SetPageSubscription(ctx, user.ID, page.ID, subscribed); err != nil {
+			return err
+		}
+		result = subscribed
+		return nil
+	})
+	return result, err
 }
 
 // Edit 编辑自己的评论；博主也不能改别人的。
@@ -367,11 +417,12 @@ const (
 )
 
 type PageView struct {
-	ID              int64          `json:"id"`
-	Key             string         `json:"key"`
-	Title           string         `json:"title"`
-	Reactions       map[string]int `json:"reactions"`
-	ViewerReactions []string       `json:"viewer_reactions"`
+	ID               int64          `json:"id"`
+	Key              string         `json:"key"`
+	Title            string         `json:"title"`
+	Reactions        map[string]int `json:"reactions"`
+	ViewerReactions  []string       `json:"viewer_reactions"`
+	ViewerSubscribed bool           `json:"viewer_subscribed"`
 }
 
 type ThreadView struct {
@@ -580,9 +631,17 @@ func (s *Service) projectThread(
 		target := store.Target{Type: store.TargetComment, ID: c.ID}
 		views = append(views, s.view(c, v, sums[target], mine[target]))
 	}
+	viewerSubscribed := false
+	if v.LoggedIn() {
+		viewerSubscribed, err = s.store.IsPageSubscribed(ctx, v.User.ID, page.ID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	pageView := &PageView{
 		ID: page.ID, Key: page.Key, Title: page.Title,
 		Reactions: emptyIfNil(sums[pageTarget]), ViewerReactions: emptySliceIfNil(mine[pageTarget]),
+		ViewerSubscribed: viewerSubscribed,
 	}
 	return pageView, flat, views, nil
 }

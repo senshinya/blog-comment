@@ -142,6 +142,68 @@ func TestPreview_UsesCanonicalPublishRendererWithoutWrites(t *testing.T) {
 	assert.Equal(t, beforeOutbox, afterOutbox)
 }
 
+func TestPageSubscription_CreateDesiredStateAndThreadProjection(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	user := mkUser(t, st, 7520)
+
+	_, err := svc.Create(ctx, viewer(user), comment.CreateParams{
+		Key: "/subscribed", Title: "Subscribed", BodyMD: "first", SubscribePage: true,
+	})
+	require.NoError(t, err)
+	thread, err := svc.Thread(ctx, viewer(user), "/subscribed", "asc", "", 0)
+	require.NoError(t, err)
+	require.NotNil(t, thread.Page)
+	assert.True(t, thread.Page.ViewerSubscribed)
+	anonymous, err := svc.Thread(ctx, &auth.Viewer{}, "/subscribed", "asc", "", 0)
+	require.NoError(t, err)
+	assert.False(t, anonymous.Page.ViewerSubscribed)
+
+	svc.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	_, err = svc.Create(ctx, viewer(user), comment.CreateParams{
+		Key: "/subscribed", BodyMD: "second", SubscribePage: false,
+	})
+	require.NoError(t, err)
+	thread, err = svc.Thread(ctx, viewer(user), "/subscribed", "asc", "", 0)
+	require.NoError(t, err)
+	assert.False(t, thread.Page.ViewerSubscribed)
+}
+
+func TestPageSubscription_StandaloneAndCreateRollback(t *testing.T) {
+	ctx := context.Background()
+	recorder := &recordingNotifier{err: errors.New("enqueue failed")}
+	svc, st := newService(t, recorder)
+	user := mkUser(t, st, 7521)
+
+	subscribed, err := svc.SubscribePage(ctx, viewer(user), "/unknown", "", false)
+	require.NoError(t, err)
+	assert.False(t, subscribed)
+	_, err = st.GetPageByKey(ctx, "/unknown")
+	assert.ErrorIs(t, err, apperr.ErrNotFound)
+
+	subscribed, err = svc.SubscribePage(ctx, viewer(user), "/standalone", "Standalone", true)
+	require.NoError(t, err)
+	assert.True(t, subscribed)
+	page, err := st.GetPageByKey(ctx, "/standalone")
+	require.NoError(t, err)
+	isSubscribed, err := st.IsPageSubscribed(ctx, user.ID, page.ID)
+	require.NoError(t, err)
+	assert.True(t, isSubscribed)
+
+	rollbackPage, err := st.UpsertPage(ctx, "/rollback-subscription", "")
+	require.NoError(t, err)
+	_, err = svc.Create(ctx, viewer(user), comment.CreateParams{
+		Key: "/rollback-subscription", BodyMD: "not committed", SubscribePage: true,
+	})
+	require.Error(t, err)
+	isSubscribed, err = st.IsPageSubscribed(ctx, user.ID, rollbackPage.ID)
+	require.NoError(t, err)
+	assert.False(t, isSubscribed)
+	count, err := st.CountPageComments(ctx, rollbackPage.ID)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestCreate_ParentRules(t *testing.T) {
