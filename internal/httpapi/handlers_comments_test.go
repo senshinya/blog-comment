@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ func TestCreateComment(t *testing.T) {
 	assert.Equal(t, map[string]any{}, body["reactions"])
 	assert.Equal(t, []any{}, body["viewer_reactions"])
 	assert.Equal(t, "alice", body["user"].(map[string]any)["login"])
+	assert.Equal(t, e.cfg.PublicURL+"/avatar/"+strconv.FormatInt(int64(body["user"].(map[string]any)["id"].(float64)), 10), body["user"].(map[string]any)["avatar_url"])
 	_, hasDeleted := body["deleted"]
 	assert.False(t, hasDeleted)
 }

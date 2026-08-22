@@ -36,10 +36,10 @@ type meResponse struct {
 	BanReason     *string `json:"ban_reason"`
 }
 
-func meFromViewer(v *auth.Viewer) meResponse {
+func (h *handlers) meFromViewer(v *auth.Viewer) meResponse {
 	u := v.User
 	return meResponse{
-		User:          &meUser{ID: u.ID, Login: u.Login, Name: u.Name, AvatarURL: u.AvatarURL, Email: u.Email},
+		User:          &meUser{ID: u.ID, Login: u.Login, Name: u.Name, AvatarURL: h.comments.PublicAvatarURL(u.ID), Email: u.Email},
 		IsOwner:       v.IsOwner,
 		NotifyReplies: u.NotifyReplies,
 		Banned:        u.Banned(),
@@ -54,7 +54,7 @@ func (h *handlers) getMe(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"user": nil})
 		return
 	}
-	c.JSON(http.StatusOK, meFromViewer(v))
+	c.JSON(http.StatusOK, h.meFromViewer(v))
 }
 
 type patchMeRequest struct {
@@ -79,5 +79,5 @@ func (h *handlers) patchMe(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, meFromViewer(&auth.Viewer{User: u, IsOwner: v.IsOwner}))
+	c.JSON(http.StatusOK, h.meFromViewer(&auth.Viewer{User: u, IsOwner: v.IsOwner}))
 }

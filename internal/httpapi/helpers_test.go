@@ -61,6 +61,10 @@ func withPreviewLimiter(l *ratelimit.Limiter) envOption {
 	return func(d *Deps) { d.PreviewLimiter = l }
 }
 
+func withAvatarClient(client *http.Client) envOption {
+	return func(d *Deps) { d.AvatarClient = client }
+}
+
 func withLogger(log *slog.Logger) envOption {
 	return func(d *Deps) { d.Log = log }
 }

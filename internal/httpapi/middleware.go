@@ -151,7 +151,11 @@ func corsWithOrigins(allowedForPath func(string) (map[string]struct{}, bool)) gi
 }
 
 func isPublicReadPath(path string) bool {
-	return path == "/api/pages/counts" || path == "/api/comments/recent"
+	if path == "/api/pages/counts" || path == "/api/comments/recent" {
+		return true
+	}
+	userID := strings.TrimPrefix(path, "/avatar/")
+	return userID != path && userID != "" && !strings.Contains(userID, "/")
 }
 
 func originSet(origins []string) map[string]struct{} {

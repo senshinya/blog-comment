@@ -59,6 +59,7 @@ func TestCreate_RootAndReply(t *testing.T) {
 	assert.True(t, root.CanEdit)
 	assert.True(t, root.CanDelete)
 	assert.Equal(t, "u1", root.User.Login)
+	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(u.ID, 10), root.User.AvatarURL)
 	assert.False(t, root.User.IsOwner)
 	assert.Equal(t, map[string]int{}, root.Reactions)
 	assert.Equal(t, []string{}, root.ViewerReactions)

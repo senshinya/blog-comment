@@ -61,6 +61,10 @@ func NewService(st *store.Store, n Notifier, ownerGitHubID int64, publicURL stri
 	return &Service{store: st, notifier: n, ownerGitHubID: ownerGitHubID, publicURL: strings.TrimRight(publicURL, "/"), Now: time.Now}
 }
 
+func (s *Service) PublicAvatarURL(userID int64) string {
+	return s.publicURL + "/avatar/" + strconv.FormatInt(userID, 10)
+}
+
 type CreateParams struct {
 	Key           string
 	Title         string
@@ -334,7 +338,7 @@ func (s *Service) view(c store.CommentWithUser, v *auth.Viewer, reactions map[st
 		ParentID: c.ParentID,
 		Depth:    c.Depth,
 		User: &UserView{
-			ID: c.Author.ID, Login: c.Author.Login, Name: c.Author.Name, AvatarURL: c.Author.AvatarURL,
+			ID: c.Author.ID, Login: c.Author.Login, Name: c.Author.Name, AvatarURL: s.PublicAvatarURL(c.Author.ID),
 			IsOwner: c.Author.GitHubID == s.ownerGitHubID,
 		},
 		BodyHTML:        c.BodyHTML,
@@ -754,7 +758,7 @@ func (s *Service) Recent(ctx context.Context, rawCursor string, limit int) (*Rec
 			Page: RecentPageView{Key: row.PageKey, Title: row.PageTitle},
 			Author: RecentAuthorView{
 				ID: row.AuthorID, Login: row.AuthorLogin, Name: row.AuthorName,
-				AvatarURL: s.publicURL + "/avatar/" + strconv.FormatInt(row.AuthorID, 10),
+				AvatarURL: s.PublicAvatarURL(row.AuthorID),
 			},
 		})
 	}

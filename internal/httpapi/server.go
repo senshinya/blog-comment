@@ -18,15 +18,16 @@ import (
 )
 
 type Deps struct {
-	Cfg      *config.Config
-	Store    *store.Store
-	Sessions *auth.Sessions
-	GitHub   *auth.GitHub
-	Comments *comment.Service
-	Admin    *admin.Service
-	System   *admin.SystemService
-	Log      *slog.Logger
-	Version  string
+	Cfg          *config.Config
+	Store        *store.Store
+	Sessions     *auth.Sessions
+	GitHub       *auth.GitHub
+	Comments     *comment.Service
+	Admin        *admin.Service
+	System       *admin.SystemService
+	Log          *slog.Logger
+	Version      string
+	AvatarClient *http.Client
 	// ReactLimiter 为空时用默认的 60 次/分钟；测试可注入固定时钟的限速器。
 	ReactLimiter *ratelimit.Limiter
 	// PreviewLimiter 为空时用默认的 30 次/分钟；与发表评论限速相互独立。
@@ -66,6 +67,7 @@ func NewRouter(d Deps) *gin.Engine {
 	)
 	// 指纹资源可公开长期缓存，必须在 session middleware 前注册，避免缓存 Set-Cookie。
 	registerAdminAssets(r)
+	registerAvatar(r, d)
 
 	// 退订链接来自邮件客户端：无 Origin、无会话依赖；GET 供人点，POST 供一键退订。
 	r.GET("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))

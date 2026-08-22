@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ func TestMe_LoggedInAndOwner(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	body := decodeJSON[meResponse](t, w)
 	assert.Equal(t, "alice", body.User.Login)
+	assert.Equal(t, e.cfg.PublicURL+"/avatar/"+strconv.FormatInt(body.User.ID, 10), body.User.AvatarURL)
 	assert.False(t, body.IsOwner)
 	assert.True(t, body.NotifyReplies)
 	assert.False(t, body.Banned)
