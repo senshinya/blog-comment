@@ -46,7 +46,24 @@ func (h *handlers) getThread(c *gin.Context) {
 		}
 		limit = n
 	}
-	view, err := h.comments.Thread(c.Request.Context(), auth.ViewerFrom(c), c.Query("key"), c.Query("cursor"), limit)
+	view, err := h.comments.Thread(
+		c.Request.Context(), auth.ViewerFrom(c), c.Query("key"), c.Query("order"), c.Query("cursor"), limit,
+	)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+// GET /api/pages/thread/focus?key=&comment_id=
+func (h *handlers) getFocusedThread(c *gin.Context) {
+	commentID, err := strconv.ParseInt(c.Query("comment_id"), 10, 64)
+	if err != nil || commentID <= 0 {
+		writeError(c, apperr.Invalid("comment_id", "必须是正整数"))
+		return
+	}
+	view, err := h.comments.FocusThread(c.Request.Context(), auth.ViewerFrom(c), c.Query("key"), commentID)
 	if err != nil {
 		writeError(c, err)
 		return

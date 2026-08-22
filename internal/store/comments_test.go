@@ -407,14 +407,14 @@ func TestComment_RootsPaginationAndDescendants(t *testing.T) {
 	l3 := insert(t, s, store.InsertCommentParams{PageID: pg.ID, ParentID: &l2.ID, UserID: u.ID, Depth: 3})
 	insert(t, s, store.InsertCommentParams{PageID: pg.ID, ParentID: &roots[1].ID, UserID: u.ID, Depth: 1})
 
-	page1, err := s.ListRootComments(ctx, pg.ID, nil, 2)
+	page1, err := s.ListRootComments(ctx, pg.ID, store.CommentOrderAsc, nil, 2)
 	require.NoError(t, err)
 	require.Len(t, page1, 2)
 	assert.Equal(t, roots[0].ID, page1[0].ID)
 	assert.Equal(t, roots[1].ID, page1[1].ID)
 
 	last := page1[len(page1)-1]
-	page2, err := s.ListRootComments(ctx, pg.ID, &store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}, 10)
+	page2, err := s.ListRootComments(ctx, pg.ID, store.CommentOrderAsc, &store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}, 10)
 	require.NoError(t, err)
 	require.Len(t, page2, 3)
 	assert.Equal(t, roots[2].ID, page2[0].ID)
@@ -439,4 +439,30 @@ func TestComment_RootsPaginationAndDescendants(t *testing.T) {
 	assert.Equal(t, 1, counts["/other"])
 	_, ok := counts["/none"]
 	assert.False(t, ok)
+}
+
+func TestComment_RootsSupportStableDescendingOrder(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	u := mkUser(t, s, 7101)
+	pg := mkPage(t, s, "/ordered-roots")
+	base := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
+	var roots []*store.Comment
+	for i := range 4 {
+		at := base.Add(time.Duration(i) * time.Second)
+		roots = append(roots, insert(t, s, store.InsertCommentParams{
+			PageID: pg.ID, UserID: u.ID, CreatedAt: &at,
+		}))
+	}
+
+	page1, err := s.ListRootComments(ctx, pg.ID, store.CommentOrderDesc, nil, 2)
+	require.NoError(t, err)
+	require.Len(t, page1, 2)
+	assert.Equal(t, []int64{roots[3].ID, roots[2].ID}, []int64{page1[0].ID, page1[1].ID})
+
+	last := page1[1]
+	page2, err := s.ListRootComments(ctx, pg.ID, store.CommentOrderDesc, &store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}, 2)
+	require.NoError(t, err)
+	require.Len(t, page2, 2)
+	assert.Equal(t, []int64{roots[1].ID, roots[0].ID}, []int64{page2[0].ID, page2[1].ID})
 }

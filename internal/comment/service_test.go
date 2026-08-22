@@ -498,7 +498,7 @@ func TestThread_PaginationAndViews(t *testing.T) {
 	require.NoError(t, st.AddReaction(ctx, bob.ID, store.Target{Type: store.TargetComment, ID: r1.ID}, "+1"))
 
 	// 空页面
-	empty, err := svc.Thread(ctx, &auth.Viewer{}, "/none", "", 0)
+	empty, err := svc.Thread(ctx, &auth.Viewer{}, "/none", "asc", "", 0)
 	require.NoError(t, err)
 	assert.Nil(t, empty.Page)
 	assert.Empty(t, empty.Comments)
@@ -506,7 +506,7 @@ func TestThread_PaginationAndViews(t *testing.T) {
 	assert.Equal(t, 0, empty.TotalComments)
 
 	// 第一页：limit 2 → r1 及其子树 + r2
-	p1, err := svc.Thread(ctx, viewer(bob), "/p/", "", 2)
+	p1, err := svc.Thread(ctx, viewer(bob), "/p/", "asc", "", 2)
 	require.NoError(t, err)
 	require.NotNil(t, p1.Page)
 	assert.Equal(t, "/p", p1.Page.Key)
@@ -529,7 +529,7 @@ func TestThread_PaginationAndViews(t *testing.T) {
 	assert.True(t, p1.Comments[3].CanEdit)
 
 	// 第二页
-	p2, err := svc.Thread(ctx, viewer(bob), "/p", *p1.NextCursor, 2)
+	p2, err := svc.Thread(ctx, viewer(bob), "/p", "asc", *p1.NextCursor, 2)
 	require.NoError(t, err)
 	require.Len(t, p2.Comments, 1)
 	assert.Equal(t, r3.ID, p2.Comments[0].ID)
@@ -537,16 +537,80 @@ func TestThread_PaginationAndViews(t *testing.T) {
 
 	// 博主能删任何人的
 	owner := mkUser(t, st, ownerGitHubID)
-	po, err := svc.Thread(ctx, viewer(owner), "/p", "", 0)
+	po, err := svc.Thread(ctx, viewer(owner), "/p", "asc", "", 0)
 	require.NoError(t, err)
 	assert.True(t, po.Comments[0].CanDelete)
 	assert.False(t, po.Comments[0].CanEdit)
 
-	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "garbage", 0)
+	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "asc", "garbage", 0)
 	var v *apperr.Validation
 	assert.True(t, errors.As(err, &v))
-	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "", 101)
+	_, err = svc.Thread(ctx, &auth.Viewer{}, "/p", "asc", "", 101)
 	assert.True(t, errors.As(err, &v))
+}
+
+func TestThread_OrderCursorAndFocusedContext(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	alice := mkUser(t, st, 7301)
+	pg, err := st.UpsertPage(ctx, "/focus", "Focus")
+	require.NoError(t, err)
+	other, err := st.UpsertPage(ctx, "/other-focus", "Other")
+	require.NoError(t, err)
+	base := time.Date(2026, 8, 22, 11, 0, 0, 0, time.UTC)
+	insertAt := func(pageID int64, parent *int64, depth, offset int) *store.Comment {
+		at := base.Add(time.Duration(offset) * time.Second)
+		c, insertErr := st.InsertComment(ctx, store.InsertCommentParams{
+			PageID: pageID, ParentID: parent, UserID: alice.ID, Depth: depth,
+			BodyMD: fmt.Sprintf("comment-%d", offset), BodyHTML: fmt.Sprintf("<p>comment-%d</p>", offset), CreatedAt: &at,
+		})
+		require.NoError(t, insertErr)
+		return c
+	}
+	r1 := insertAt(pg.ID, nil, 0, 1)
+	r2 := insertAt(pg.ID, nil, 0, 2)
+	r3 := insertAt(pg.ID, nil, 0, 3)
+	child := insertAt(pg.ID, &r2.ID, 1, 4)
+	deep := insertAt(pg.ID, &child.ID, 2, 5)
+	otherComment := insertAt(other.ID, nil, 0, 6)
+
+	desc, err := svc.Thread(ctx, viewer(alice), "/focus", "desc", "", 2)
+	require.NoError(t, err)
+	require.NotNil(t, desc.NextCursor)
+	assert.Equal(t, []int64{r3.ID, r2.ID, child.ID, deep.ID}, commentViewIDs(desc.Comments))
+
+	page2, err := svc.Thread(ctx, viewer(alice), "/focus", "desc", *desc.NextCursor, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{r1.ID}, commentViewIDs(page2.Comments))
+	_, err = svc.Thread(ctx, viewer(alice), "/focus", "asc", *desc.NextCursor, 2)
+	var validation *apperr.Validation
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "cursor", validation.Field)
+
+	focused, err := svc.FocusThread(ctx, viewer(alice), "/focus", deep.ID)
+	require.NoError(t, err)
+	assert.Equal(t, deep.ID, focused.FocusCommentID)
+	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID}, commentViewIDs(focused.Comments))
+	_, err = svc.FocusThread(ctx, viewer(alice), "/focus", otherComment.ID)
+	assert.ErrorIs(t, err, apperr.ErrNotFound)
+
+	require.NoError(t, st.SoftDeleteComment(ctx, child.ID))
+	focused, err = svc.FocusThread(ctx, viewer(alice), "/focus", child.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID}, commentViewIDs(focused.Comments))
+	assert.True(t, focused.Comments[1].Deleted)
+
+	require.NoError(t, st.SoftDeleteComment(ctx, deep.ID))
+	_, err = svc.FocusThread(ctx, viewer(alice), "/focus", deep.ID)
+	assert.ErrorIs(t, err, apperr.ErrNotFound)
+}
+
+func commentViewIDs(views []*comment.CommentView) []int64 {
+	ids := make([]int64, 0, len(views))
+	for _, view := range views {
+		ids = append(ids, view.ID)
+	}
+	return ids
 }
 
 func TestThread_DeletedPlaceholderJSON(t *testing.T) {
@@ -560,7 +624,7 @@ func TestThread_DeletedPlaceholderJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.SoftDeleteComment(ctx, root.ID))
 
-	th, err := svc.Thread(ctx, &auth.Viewer{}, "/p", "", 0)
+	th, err := svc.Thread(ctx, &auth.Viewer{}, "/p", "asc", "", 0)
 	require.NoError(t, err)
 	raw, err := json.Marshal(th.Comments[0])
 	require.NoError(t, err)

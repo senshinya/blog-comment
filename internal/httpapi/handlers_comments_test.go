@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,6 +108,36 @@ func TestThreadAndCounts(t *testing.T) {
 	assert.Equal(t, map[string]any{}, counts["/other"]["reactions"])
 	w = e.do(http.MethodGet, "/api/pages/counts", nil)
 	assert.Equal(t, 400, w.Code)
+}
+
+func TestThreadOrderAndFocusHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	_, cookie := e.loginAs(7401, "focus-user")
+
+	var ids []int64
+	for i := range 3 {
+		w := e.do(http.MethodPost, "/api/comments", map[string]any{
+			"key": "/focus-http", "title": "Focus", "body_md": fmt.Sprintf("root-%d", i),
+		}, cookie)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		ids = append(ids, int64(decodeJSON[map[string]any](t, w)["id"].(float64)))
+		e.comments.Now = func() time.Time { return time.Now().Add(time.Duration(i+1) * time.Minute) }
+	}
+
+	w := e.do(http.MethodGet, "/api/pages/thread?key=/focus-http&order=desc&limit=2", nil, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	thread := decodeJSON[map[string]any](t, w)
+	comments := thread["comments"].([]any)
+	require.Len(t, comments, 2)
+	assert.Equal(t, float64(ids[2]), comments[0].(map[string]any)["id"])
+
+	w = e.do(http.MethodGet, fmt.Sprintf("/api/pages/thread/focus?key=/focus-http&comment_id=%d", ids[1]), nil, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	focus := decodeJSON[map[string]any](t, w)
+	assert.Equal(t, float64(ids[1]), focus["focus_comment_id"])
+
+	w = e.do(http.MethodGet, "/api/pages/thread?key=/focus-http&order=newest", nil)
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestEditAndDeleteComment(t *testing.T) {

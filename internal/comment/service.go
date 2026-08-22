@@ -3,9 +3,9 @@ package comment
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -368,12 +368,39 @@ type ThreadView struct {
 	TotalComments int            `json:"total_comments"`
 }
 
-func encodeCursor(c store.Cursor) string {
-	raw := c.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(c.ID, 10)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+type FocusThreadView struct {
+	Page           *PageView      `json:"page"`
+	Comments       []*CommentView `json:"comments"`
+	FocusCommentID int64          `json:"focus_comment_id"`
+	TotalComments  int            `json:"total_comments"`
 }
 
-func decodeCursor(s string) (*store.Cursor, error) {
+type threadCursor struct {
+	Version   int    `json:"v"`
+	Order     string `json:"order"`
+	CreatedAt string `json:"created_at"`
+	ID        int64  `json:"id"`
+}
+
+func parseCommentOrder(raw string) (store.CommentOrder, error) {
+	switch raw {
+	case "", string(store.CommentOrderAsc):
+		return store.CommentOrderAsc, nil
+	case string(store.CommentOrderDesc):
+		return store.CommentOrderDesc, nil
+	default:
+		return "", apperr.Invalid("order", "只能是 asc 或 desc")
+	}
+}
+
+func encodeCursor(order store.CommentOrder, c store.Cursor) string {
+	payload, _ := json.Marshal(threadCursor{
+		Version: 1, Order: string(order), CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339Nano), ID: c.ID,
+	})
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func decodeCursor(s string, order store.CommentOrder) (*store.Cursor, error) {
 	if s == "" {
 		return nil, nil
 	}
@@ -381,19 +408,15 @@ func decodeCursor(s string) (*store.Cursor, error) {
 	if err != nil {
 		return nil, apperr.Invalid("cursor", "无效")
 	}
-	ts, idStr, ok := strings.Cut(string(raw), "|")
-	if !ok {
+	var payload threadCursor
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Version != 1 || payload.Order != string(order) || payload.ID <= 0 {
 		return nil, apperr.Invalid("cursor", "无效")
 	}
-	at, err := time.Parse(time.RFC3339Nano, ts)
+	at, err := time.Parse(time.RFC3339Nano, payload.CreatedAt)
 	if err != nil {
 		return nil, apperr.Invalid("cursor", "无效")
 	}
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		return nil, apperr.Invalid("cursor", "无效")
-	}
-	return &store.Cursor{CreatedAt: at, ID: id}, nil
+	return &store.Cursor{CreatedAt: at, ID: payload.ID}, nil
 }
 
 // reactionsFor 取一组目标的汇总与当前用户自己的 reaction。
@@ -412,9 +435,13 @@ func (s *Service) reactionsFor(ctx context.Context, v *auth.Viewer, targets []st
 	return sums, mine, nil
 }
 
-// Thread 读取页面线程：顶层分页，子树整棵带。limit 为 0 用默认值。
-func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor string, limit int) (*ThreadView, error) {
+// Thread 读取页面线程：顶层按 order 分页，子树整棵带。limit 为 0 用默认值。
+func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, rawOrder, cursor string, limit int) (*ThreadView, error) {
 	key, err := NormalizeKey(rawKey)
+	if err != nil {
+		return nil, err
+	}
+	order, err := parseCommentOrder(rawOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +451,7 @@ func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor str
 	if limit < 1 || limit > MaxPageSize {
 		return nil, apperr.Invalid("limit", fmt.Sprintf("必须在 1 到 %d 之间", MaxPageSize))
 	}
-	after, err := decodeCursor(cursor)
+	after, err := decodeCursor(cursor, order)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +464,7 @@ func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor str
 		return nil, err
 	}
 
-	roots, err := s.store.ListRootComments(ctx, page.ID, after, limit+1)
+	roots, err := s.store.ListRootComments(ctx, page.ID, order, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -445,19 +472,85 @@ func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor str
 	if len(roots) > limit {
 		roots = roots[:limit]
 		last := roots[limit-1]
-		cur := encodeCursor(store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		cur := encodeCursor(order, store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID})
 		next = &cur
 	}
-	rootIDs := make([]int64, len(roots))
-	for i, r := range roots {
-		rootIDs[i] = r.ID
-	}
-	desc, err := s.store.ListDescendants(ctx, rootIDs)
+	pageView, _, views, err := s.projectThread(ctx, v, page, roots)
 	if err != nil {
 		return nil, err
 	}
-	flat := Assemble(roots, desc)
+	total, err := s.store.CountPageComments(ctx, page.ID)
+	if err != nil {
+		return nil, err
+	}
 
+	return &ThreadView{
+		Page:          pageView,
+		Comments:      views,
+		NextCursor:    next,
+		TotalComments: total,
+	}, nil
+}
+
+// FocusThread 返回目标评论所属顶层评论的完整可见子树。
+func (s *Service) FocusThread(ctx context.Context, v *auth.Viewer, rawKey string, commentID int64) (*FocusThreadView, error) {
+	if commentID <= 0 {
+		return nil, apperr.Invalid("comment_id", "必须是正整数")
+	}
+	key, err := NormalizeKey(rawKey)
+	if err != nil {
+		return nil, err
+	}
+	page, err := s.store.GetPageByKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	rootID, err := s.store.FindRootCommentID(ctx, page.ID, commentID)
+	if err != nil {
+		return nil, err
+	}
+	root, err := s.store.GetCommentWithUser(ctx, rootID)
+	if err != nil {
+		return nil, err
+	}
+	pageView, flat, views, err := s.projectThread(ctx, v, page, []store.CommentWithUser{*root})
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, c := range flat {
+		if c.ID == commentID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, apperr.ErrNotFound
+	}
+	total, err := s.store.CountPageComments(ctx, page.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &FocusThreadView{
+		Page: pageView, Comments: views, FocusCommentID: commentID, TotalComments: total,
+	}, nil
+}
+
+func (s *Service) projectThread(
+	ctx context.Context,
+	v *auth.Viewer,
+	page *store.Page,
+	roots []store.CommentWithUser,
+) (*PageView, []store.CommentWithUser, []*CommentView, error) {
+	rootIDs := make([]int64, len(roots))
+	for i, root := range roots {
+		rootIDs[i] = root.ID
+	}
+	desc, err := s.store.ListDescendants(ctx, rootIDs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	flat := Assemble(roots, desc)
 	pageTarget := store.Target{Type: store.TargetPage, ID: page.ID}
 	targets := []store.Target{pageTarget}
 	for _, c := range flat {
@@ -467,27 +560,18 @@ func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, cursor str
 	}
 	sums, mine, err := s.reactionsFor(ctx, v, targets)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	total, err := s.store.CountPageComments(ctx, page.ID)
-	if err != nil {
-		return nil, err
-	}
-
 	views := make([]*CommentView, 0, len(flat))
 	for _, c := range flat {
-		t := store.Target{Type: store.TargetComment, ID: c.ID}
-		views = append(views, s.view(c, v, sums[t], mine[t]))
+		target := store.Target{Type: store.TargetComment, ID: c.ID}
+		views = append(views, s.view(c, v, sums[target], mine[target]))
 	}
-	return &ThreadView{
-		Page: &PageView{
-			ID: page.ID, Key: page.Key, Title: page.Title,
-			Reactions: emptyIfNil(sums[pageTarget]), ViewerReactions: emptySliceIfNil(mine[pageTarget]),
-		},
-		Comments:      views,
-		NextCursor:    next,
-		TotalComments: total,
-	}, nil
+	pageView := &PageView{
+		ID: page.ID, Key: page.Key, Title: page.Title,
+		Reactions: emptyIfNil(sums[pageTarget]), ViewerReactions: emptySliceIfNil(mine[pageTarget]),
+	}
+	return pageView, flat, views, nil
 }
 
 type CountView struct {

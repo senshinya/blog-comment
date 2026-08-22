@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -335,24 +336,60 @@ type Cursor struct {
 	ID        int64
 }
 
-// ListRootComments 按 (created_at, id) 升序取顶层评论（含已删除），after 为 nil 表示从头开始。
-func (s *Store) ListRootComments(ctx context.Context, pageID int64, after *Cursor, limit int) ([]CommentWithUser, error) {
+type CommentOrder string
+
+const (
+	CommentOrderAsc  CommentOrder = "asc"
+	CommentOrderDesc CommentOrder = "desc"
+)
+
+// ListRootComments 按 (created_at, id) 和指定方向取顶层评论（含已删除），after 为 nil 表示从头开始。
+// order 必须来自 CommentOrderAsc/CommentOrderDesc，不能直接使用请求文本。
+func (s *Store) ListRootComments(ctx context.Context, pageID int64, order CommentOrder, after *Cursor, limit int) ([]CommentWithUser, error) {
 	var cAt *time.Time
 	var cID *int64
 	if after != nil {
 		cAt, cID = &after.CreatedAt, &after.ID
 	}
-	rows, err := s.db.Query(ctx, `
+	comparison, direction := ">", "ASC"
+	if order == CommentOrderDesc {
+		comparison, direction = "<", "DESC"
+	}
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`
 		SELECT `+commentCols("c")+`, `+userCols("u")+`
 		FROM comments c JOIN users u ON u.id = c.user_id
 		WHERE c.page_id = $1 AND c.parent_id IS NULL
-		  AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::bigint))
-		ORDER BY c.created_at, c.id
-		LIMIT $4`, pageID, cAt, cID, limit)
+		  AND ($2::timestamptz IS NULL OR (c.created_at, c.id) %s ($2::timestamptz, $3::bigint))
+		ORDER BY c.created_at %s, c.id %s
+		LIMIT $4`, comparison, direction, direction), pageID, cAt, cID, limit)
 	if err != nil {
 		return nil, err
 	}
 	return scanCommentsWithUsers(rows)
+}
+
+// FindRootCommentID 返回页面内目标评论所属的顶层评论。目标不在该页面或父链无合法根时返回 NotFound。
+func (s *Store) FindRootCommentID(ctx context.Context, pageID, commentID int64) (int64, error) {
+	var rootID int64
+	err := s.db.QueryRow(ctx, `
+		WITH RECURSIVE ancestors AS (
+			SELECT id, parent_id, page_id
+			FROM comments
+			WHERE id = $2 AND page_id = $1
+			UNION ALL
+			SELECT parent.id, parent.parent_id, parent.page_id
+			FROM comments parent
+			JOIN ancestors child ON child.parent_id = parent.id
+			WHERE parent.page_id = $1
+		)
+		SELECT id
+		FROM ancestors
+		WHERE parent_id IS NULL
+		LIMIT 1`, pageID, commentID).Scan(&rootID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, apperr.ErrNotFound
+	}
+	return rootID, err
 }
 
 // ListDescendants 用递归 CTE 取这些顶层评论的全部后代（含已删除），按 (created_at, id) 升序。
