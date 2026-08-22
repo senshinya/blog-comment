@@ -466,3 +466,33 @@ func TestComment_RootsSupportStableDescendingOrder(t *testing.T) {
 	require.Len(t, page2, 2)
 	assert.Equal(t, []int64{roots[1].ID, roots[0].ID}, []int64{page2[0].ID, page2[1].ID})
 }
+
+func TestRecentComments_StableDescendingLiveProjection(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	user := mkUser(t, s, 8201)
+	page := mkPage(t, s, "/recent")
+	base := time.Date(2026, 8, 22, 8, 0, 0, 0, time.UTC)
+	rows := make([]*store.Comment, 0, 4)
+	for i := range 4 {
+		at := base.Add(time.Duration(i) * time.Second)
+		rows = append(rows, insert(t, s, store.InsertCommentParams{
+			PageID: page.ID, UserID: user.ID, BodyMD: "private markdown", BodyHTML: "<p>safe</p>", CreatedAt: &at,
+		}))
+	}
+	require.NoError(t, s.SoftDeleteComment(ctx, rows[2].ID))
+
+	first, err := s.ListRecentComments(ctx, nil, 2)
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	assert.Equal(t, []int64{rows[3].ID, rows[1].ID}, []int64{first[0].ID, first[1].ID})
+	assert.Equal(t, "/recent", first[0].PageKey)
+	assert.Equal(t, user.Login, first[0].AuthorLogin)
+	assert.Equal(t, "<p>safe</p>", first[0].BodyHTML)
+
+	after := &store.Cursor{CreatedAt: first[1].CreatedAt, ID: first[1].ID}
+	second, err := s.ListRecentComments(ctx, after, 2)
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	assert.Equal(t, rows[0].ID, second[0].ID)
+}

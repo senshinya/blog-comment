@@ -70,6 +70,7 @@ func NewRouter(d Deps) *gin.Engine {
 	// 退订链接来自邮件客户端：无 Origin、无会话依赖；GET 供人点，POST 供一键退订。
 	r.GET("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))
 	r.POST("/unsubscribe", Timeout(requestTimeout), unsubscribe(d))
+	registerPublicReads(r, d)
 
 	// Gin 在注册路由时固化中间件链；后续路由继续解析会话，退订路由不会续期或清理 cookie。
 	r.Use(d.Sessions.Middleware())
@@ -114,7 +115,6 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
 	api.GET("/pages/thread", h.getThread)
 	api.GET("/pages/thread/focus", h.getFocusedThread)
-	api.GET("/pages/counts", h.getCounts)
 	api.PUT("/pages/subscription", RequireLogin(), RequireNotBanned(), h.putPageSubscription)
 	api.POST("/comments/preview", RequireLogin(), RequireNotBanned(), h.previewComment)
 	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)

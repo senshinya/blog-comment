@@ -32,7 +32,7 @@ func newFixture(t *testing.T, ownerEmail string) *fixture {
 		OwnerEmail: ownerEmail, OwnerGitHubID: ownerGH,
 		SiteOrigin: "https://blog.example.com", PublicURL: "https://comment.example.com", Secret: secret,
 	}, func() { f.wakes.Add(1) })
-	f.svc = comment.NewService(f.st, n, ownerGH)
+	f.svc = comment.NewService(f.st, n, ownerGH, "https://comment.example.com")
 	var tick int
 	f.svc.Now = func() time.Time { tick++; return time.Now().Add(time.Duration(tick) * time.Minute) }
 	return f

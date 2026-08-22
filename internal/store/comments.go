@@ -336,6 +336,55 @@ type Cursor struct {
 	ID        int64
 }
 
+// RecentCommentRow 是公开最近评论所需的固定安全投影，不读取邮箱、Markdown 或用户状态。
+type RecentCommentRow struct {
+	ID          int64
+	ParentID    *int64
+	CreatedAt   time.Time
+	BodyHTML    string
+	PageKey     string
+	PageTitle   string
+	AuthorID    int64
+	AuthorLogin string
+	AuthorName  string
+}
+
+// ListRecentComments 按 (created_at,id) 倒序读取未删除评论。
+func (s *Store) ListRecentComments(ctx context.Context, after *Cursor, limit int) ([]RecentCommentRow, error) {
+	var createdAt *time.Time
+	var id int64
+	if after != nil {
+		createdAt = &after.CreatedAt
+		id = after.ID
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT c.id, c.parent_id, c.created_at, c.body_html,
+		       p.key, p.title, u.id, u.login, u.name
+		FROM comments c
+		JOIN pages p ON p.id = c.page_id
+		JOIN users u ON u.id = c.user_id
+		WHERE c.deleted_at IS NULL
+		  AND ($1::timestamptz IS NULL OR (c.created_at, c.id) < ($1::timestamptz, $2::bigint))
+		ORDER BY c.created_at DESC, c.id DESC
+		LIMIT $3`, createdAt, id, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RecentCommentRow{}
+	for rows.Next() {
+		var row RecentCommentRow
+		if err := rows.Scan(
+			&row.ID, &row.ParentID, &row.CreatedAt, &row.BodyHTML,
+			&row.PageKey, &row.PageTitle, &row.AuthorID, &row.AuthorLogin, &row.AuthorName,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 type CommentOrder string
 
 const (

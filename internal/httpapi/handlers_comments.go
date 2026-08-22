@@ -128,16 +128,6 @@ func (h *handlers) getFocusedThread(c *gin.Context) {
 	c.JSON(http.StatusOK, view)
 }
 
-// GET /api/pages/counts?key=a&key=b
-func (h *handlers) getCounts(c *gin.Context) {
-	view, err := h.comments.Counts(c.Request.Context(), c.QueryArray("key"))
-	if err != nil {
-		writeError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, view)
-}
-
 func parseID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {

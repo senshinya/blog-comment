@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ const ownerGitHubID = 1000
 func newService(t *testing.T, n comment.Notifier) (*comment.Service, *store.Store) {
 	t.Helper()
 	st := storetest.Open(t)
-	return comment.NewService(st, n, ownerGitHubID), st
+	return comment.NewService(st, n, ownerGitHubID, "https://comment.example.com"), st
 }
 
 func mkUser(t *testing.T, st *store.Store, githubID int64) *store.User {
@@ -434,7 +435,7 @@ func TestCreateWaitsForBanAndRejectsStaleViewer(t *testing.T) {
 	}()
 	waitForCommentServiceLock(t, ctx, base, "comment_create_ban_mutation")
 
-	createSvc := comment.NewService(createStore, &txOutboxNotifier{}, ownerGitHubID)
+	createSvc := comment.NewService(createStore, &txOutboxNotifier{}, ownerGitHubID, "https://comment.example.com")
 	createDone := make(chan createResult, 1)
 	go func() {
 		view, createErr := createSvc.Create(ctx, staleViewer, comment.CreateParams{Key: "/ban-late", BodyMD: "late"})
@@ -474,7 +475,7 @@ func TestBanWaitsForCreateThenDeletesNewComment(t *testing.T) {
 	owner := mkUser(t, base, ownerGitHubID)
 	target := mkUser(t, base, 5201)
 	notifier := &txOutboxNotifier{entered: make(chan struct{}), release: make(chan struct{})}
-	createSvc := comment.NewService(createStore, notifier, ownerGitHubID)
+	createSvc := comment.NewService(createStore, notifier, ownerGitHubID, "https://comment.example.com")
 	createDone := make(chan createResult, 1)
 	go func() {
 		view, createErr := createSvc.Create(ctx, viewer(target), comment.CreateParams{Key: "/create-first", BodyMD: "new"})
@@ -747,6 +748,49 @@ func TestCounts(t *testing.T) {
 	}
 	_, err = svc.Counts(ctx, many)
 	assert.True(t, errors.As(err, &v))
+}
+
+func TestRecentComments_SafeProjectionLimitsAndCursor(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	user := mkUser(t, st, 8210)
+	page, err := st.UpsertPage(ctx, "/recent-service", "Recent")
+	require.NoError(t, err)
+	base := time.Date(2026, 8, 22, 9, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		at := base.Add(time.Duration(i) * time.Second)
+		_, err = st.InsertComment(ctx, store.InsertCommentParams{
+			PageID: page.ID, UserID: user.ID, BodyMD: "private", BodyHTML: "<p>public</p>", CreatedAt: &at,
+		})
+		require.NoError(t, err)
+	}
+
+	first, err := svc.Recent(ctx, "", 2)
+	require.NoError(t, err)
+	require.Len(t, first.Items, 2)
+	require.NotNil(t, first.NextCursor)
+	assert.Equal(t, "/recent-service", first.Items[0].Page.Key)
+	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(user.ID, 10), first.Items[0].Author.AvatarURL)
+	encoded, err := json.Marshal(first.Items[0])
+	require.NoError(t, err)
+	for _, forbidden := range []string{"body_md", "email", "can_edit", "viewer_reactions", "banned"} {
+		assert.NotContains(t, string(encoded), forbidden)
+	}
+
+	second, err := svc.Recent(ctx, *first.NextCursor, 2)
+	require.NoError(t, err)
+	require.Len(t, second.Items, 1)
+	assert.Nil(t, second.NextCursor)
+	for _, limit := range []int{-1, comment.MaxRecentPageSize + 1} {
+		_, err = svc.Recent(ctx, "", limit)
+		var validation *apperr.Validation
+		require.ErrorAs(t, err, &validation)
+		assert.Equal(t, "limit", validation.Field)
+	}
+	_, err = svc.Recent(ctx, "old-cursor", 0)
+	var validation *apperr.Validation
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "cursor", validation.Field)
 }
 
 func TestEdit(t *testing.T) {

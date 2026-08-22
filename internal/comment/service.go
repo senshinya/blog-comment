@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,14 +50,15 @@ type Service struct {
 	store         *store.Store
 	notifier      Notifier
 	ownerGitHubID int64
+	publicURL     string
 	Now           func() time.Time
 }
 
-func NewService(st *store.Store, n Notifier, ownerGitHubID int64) *Service {
+func NewService(st *store.Store, n Notifier, ownerGitHubID int64, publicURL string) *Service {
 	if n == nil {
 		n = NopNotifier{}
 	}
-	return &Service{store: st, notifier: n, ownerGitHubID: ownerGitHubID, Now: time.Now}
+	return &Service{store: st, notifier: n, ownerGitHubID: ownerGitHubID, publicURL: strings.TrimRight(publicURL, "/"), Now: time.Now}
 }
 
 type CreateParams struct {
@@ -659,6 +661,104 @@ func (s *Service) projectThread(
 type CountView struct {
 	Comments  int            `json:"comments"`
 	Reactions map[string]int `json:"reactions"`
+}
+
+const (
+	DefaultRecentPageSize = 20
+	MaxRecentPageSize     = 50
+)
+
+type RecentPageView struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+type RecentAuthorView struct {
+	ID        int64  `json:"id"`
+	Login     string `json:"login"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+type RecentCommentView struct {
+	ID        int64            `json:"id"`
+	ParentID  *int64           `json:"parent_id"`
+	CreatedAt time.Time        `json:"created_at"`
+	Page      RecentPageView   `json:"page"`
+	Author    RecentAuthorView `json:"author"`
+	BodyHTML  string           `json:"body_html"`
+}
+
+type RecentView struct {
+	Items      []RecentCommentView `json:"items"`
+	NextCursor *string             `json:"next_cursor"`
+}
+
+type recentCursor struct {
+	Version   int    `json:"v"`
+	CreatedAt string `json:"created_at"`
+	ID        int64  `json:"id"`
+}
+
+func encodeRecentCursor(c store.Cursor) string {
+	payload, _ := json.Marshal(recentCursor{Version: 1, CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339Nano), ID: c.ID})
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func decodeRecentCursor(raw string) (*store.Cursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	var cursor recentCursor
+	if err := json.Unmarshal(payload, &cursor); err != nil || cursor.Version != 1 || cursor.ID <= 0 {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, cursor.CreatedAt)
+	if err != nil {
+		return nil, apperr.Invalid("cursor", "无效")
+	}
+	return &store.Cursor{CreatedAt: createdAt, ID: cursor.ID}, nil
+}
+
+// Recent 返回 viewer-independent 的公开最近评论投影。
+func (s *Service) Recent(ctx context.Context, rawCursor string, limit int) (*RecentView, error) {
+	if limit == 0 {
+		limit = DefaultRecentPageSize
+	}
+	if limit < 1 || limit > MaxRecentPageSize {
+		return nil, apperr.Invalid("limit", fmt.Sprintf("必须在 1 到 %d 之间", MaxRecentPageSize))
+	}
+	after, err := decodeRecentCursor(rawCursor)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.store.ListRecentComments(ctx, after, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	var next *string
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		cursor := encodeRecentCursor(store.Cursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		next = &cursor
+	}
+	items := make([]RecentCommentView, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, RecentCommentView{
+			ID: row.ID, ParentID: row.ParentID, CreatedAt: row.CreatedAt, BodyHTML: row.BodyHTML,
+			Page: RecentPageView{Key: row.PageKey, Title: row.PageTitle},
+			Author: RecentAuthorView{
+				ID: row.AuthorID, Login: row.AuthorLogin, Name: row.AuthorName,
+				AvatarURL: s.publicURL + "/avatar/" + strconv.FormatInt(row.AuthorID, 10),
+			},
+		})
+	}
+	return &RecentView{Items: items, NextCursor: next}, nil
 }
 
 // Counts 批量返回页面的评论数与页面级 reaction 汇总；未知 key 给零值。

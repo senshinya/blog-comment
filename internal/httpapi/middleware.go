@@ -97,7 +97,7 @@ func SecurityHeaders() gin.HandlerFunc {
 // 预检请求在此直接返回 204。
 func CORS(origins ...string) gin.HandlerFunc {
 	allowed := originSet(origins)
-	return corsWithOrigins(func(string) map[string]struct{} { return allowed })
+	return corsWithOrigins(func(string) (map[string]struct{}, bool) { return allowed, true })
 }
 
 // SiteCORS 仅对普通 API、评论登录和退出开放额外 Origin；其他路径保持主站单 Origin。
@@ -105,28 +105,36 @@ func SiteCORS(siteOrigin string, extraSiteOrigins, adminOrigins []string) gin.Ha
 	primaryAllowed := originSet([]string{siteOrigin})
 	siteAllowed := originSet(append([]string{siteOrigin}, extraSiteOrigins...))
 	adminAllowed := originSet(adminOrigins)
-	return corsWithOrigins(func(path string) map[string]struct{} {
+	return corsWithOrigins(func(path string) (map[string]struct{}, bool) {
+		if isPublicReadPath(path) {
+			return siteAllowed, false
+		}
 		if isAdminPath(path) {
-			return adminAllowed
+			return adminAllowed, true
 		}
 		if isExtraSiteCORSPath(path) {
-			return siteAllowed
+			return siteAllowed, true
 		}
-		return primaryAllowed
+		return primaryAllowed, true
 	})
 }
 
-func corsWithOrigins(allowedForPath func(string) map[string]struct{}) gin.HandlerFunc {
+func corsWithOrigins(allowedForPath func(string) (map[string]struct{}, bool)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
 		// 无条件带上：响应随 Origin 变化，缓存不能跨 Origin 复用。
 		h.Add("Vary", "Origin")
 		origin := c.GetHeader("Origin")
-		_, allowed := allowedForPath(c.Request.URL.Path)[origin]
+		allowedOrigins, credentials := allowedForPath(c.Request.URL.Path)
+		_, allowed := allowedOrigins[origin]
 		if origin != "" && allowed {
 			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Credentials", "true")
-			h.Set("Access-Control-Expose-Headers", "X-Request-ID")
+			if credentials {
+				h.Set("Access-Control-Allow-Credentials", "true")
+				h.Set("Access-Control-Expose-Headers", "X-Request-ID")
+			} else {
+				h.Set("Access-Control-Expose-Headers", "ETag, X-Request-ID")
+			}
 			if c.Request.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
 				h.Set("Access-Control-Allow-Headers", "Content-Type, X-Request-ID")
@@ -140,6 +148,10 @@ func corsWithOrigins(allowedForPath func(string) map[string]struct{}) gin.Handle
 		}
 		c.Next()
 	}
+}
+
+func isPublicReadPath(path string) bool {
+	return path == "/api/pages/counts" || path == "/api/comments/recent"
 }
 
 func originSet(origins []string) map[string]struct{} {
