@@ -1,0 +1,860 @@
+# HTTP API
+
+本文档描述 `blog-comment` 当前实现的 HTTP 接口。服务使用 GitHub OAuth 和 Cookie
+会话，不提供 Bearer Token 或 API Key 认证。
+
+示例中的地址约定：
+
+- `https://comments.example.com`：服务的 `PUBLIC_URL`
+- `https://blog.example.com`：博客的 `SITE_ORIGIN`
+
+## 通用约定
+
+### 会话与 Origin
+
+GitHub OAuth 登录成功后，服务签发 `bc_session` Cookie。浏览器跨源调用 API 时必须
+携带 Cookie：
+
+```js
+fetch("https://comments.example.com/api/me", {
+  credentials: "include",
+});
+```
+
+`bc_session` 是 bearer credential，应像密码一样保护，不要写入日志、提交到仓库或
+发送给其他人。
+
+所有 `/api/*` 响应都带 `Cache-Control: no-store`。非安全方法（`POST`、`PUT`、
+`PATCH`、`DELETE`）还必须满足：
+
+- 普通 API 的 `Origin` 必须精确等于 `SITE_ORIGIN`。
+- `/api/admin/*` 的 `Origin` 必须精确等于 `PUBLIC_URL` 或 `SITE_ORIGIN`。
+- 有请求体时，`Content-Type` 必须是 `application/json`。
+- 请求体上限为 64 KiB。
+
+服务只为精确匹配 `SITE_ORIGIN` 的请求返回 CORS 凭据响应头。站长控制面板通常与
+服务同源，因此不依赖跨源 CORS。
+
+### 数据格式
+
+- 除 OAuth 跳转、管理页面和退订页外，响应均为 JSON 或空响应体。
+- ID 是正整数，数据库类型为 `bigint`。
+- 时间使用 RFC 3339，例如 `2026-08-22T05:38:25Z`。
+- 可空字段使用 `null`；列表接口保证 `items` 为数组。
+- 每个响应都带 `X-Request-ID`。客户端可传入 1–64 字节的
+  `[A-Za-z0-9._:-]`；无效值会被替换为服务端生成的 16 位十六进制值。
+
+### 错误
+
+标准错误体：
+
+```json
+{
+  "error": {
+    "code": "validation",
+    "message": "body_md: 不能为空",
+    "request_id": "7b2b64ffb814d4a1"
+  }
+}
+```
+
+| HTTP | `code` | 含义 |
+|---:|---|---|
+| 400 | `validation` | 请求字段或 JSON 不合法 |
+| 401 | `unauthorized` | 需要登录 |
+| 403 | `forbidden` | 没有权限或 Origin/Content-Type 不符合要求 |
+| 403 | `banned` | 当前账号已被封禁 |
+| 404 | `not_found` | 资源不存在或已删除 |
+| 409 | `conflict` | 当前资源状态不允许该操作 |
+| 429 | `rate_limited` | 触发限速；同时返回 `Retry-After`，错误体含 `retry_after` |
+| 500 | `internal` | 服务内部错误；响应不包含原始数据库、GitHub 或 SMTP 错误 |
+
+### 分页
+
+评论线程使用不透明字符串 `cursor`。管理列表使用倒序 ID 游标：首次请求传
+`before_id: 0`，后续请求原样传回响应中的 `next_before_id`。管理列表默认返回 50
+条，最多 100 条。
+
+## 路由总览
+
+### 运行状态、认证与退订
+
+| 方法 | 路径 | 认证 | 成功响应 |
+|---|---|---|---|
+| GET | `/healthz` | 无 | 200 或 503 JSON |
+| GET | `/auth/github/login` | 无 | 302 跳转 GitHub |
+| GET | `/auth/github/callback` | OAuth state | 303 跳转站内地址 |
+| POST | `/auth/logout` | 可选 | 204 |
+| GET | `/admin/login` | 无 | 302 跳转 GitHub，仅允许站长身份 |
+| GET | `/unsubscribe?token=...` | 退订 token | 200 HTML |
+| POST | `/unsubscribe?token=...` | 退订 token | 200 HTML |
+
+### 评论区 API
+
+| 方法 | 路径 | 认证 | 成功响应 |
+|---|---|---|---|
+| GET | `/api/me` | 可选 | 200 |
+| PATCH | `/api/me` | 登录且未封禁 | 200 |
+| GET | `/api/pages/thread` | 可选 | 200 |
+| GET | `/api/pages/counts` | 无 | 200 |
+| POST | `/api/comments` | 登录且未封禁 | 201 |
+| PATCH | `/api/comments/:id` | 作者且未封禁 | 200 |
+| DELETE | `/api/comments/:id` | 作者或站长，且未封禁 | 204 |
+| PUT | `/api/reactions` | 登录且未封禁 | 200 |
+| DELETE | `/api/reactions` | 登录且未封禁 | 200 |
+
+### 站长 API
+
+以下接口全部要求当前 GitHub 用户等于 `OWNER_GITHUB_ID`。
+
+| 方法 | 路径 | 成功响应 |
+|---|---|---|
+| GET | `/api/admin/overview` | 200 |
+| POST | `/api/admin/audit/query` | 200 |
+| POST | `/api/admin/comments/query` | 200 |
+| DELETE | `/api/admin/comments/:id` | 204 |
+| POST | `/api/admin/comments/:id/restore` | 204 |
+| POST | `/api/admin/users/query` | 200 |
+| POST | `/api/admin/users/:id/ban` | 200 |
+| DELETE | `/api/admin/users/:id/ban` | 200 |
+| GET | `/api/admin/bans` | 200 |
+| POST | `/api/admin/outbox/query` | 200 |
+| POST | `/api/admin/outbox/:id/cancel` | 204 |
+| POST | `/api/admin/outbox/:id/retry` | 204 |
+| POST | `/api/admin/jobs/import` | 201 |
+| POST | `/api/admin/jobs/rerender` | 201 |
+| POST | `/api/admin/jobs/query` | 200 |
+| GET | `/api/admin/jobs/:id` | 200 |
+| POST | `/api/admin/jobs/:id/cancel` | 202 |
+| POST | `/api/admin/jobs/:id/retry` | 201 |
+| GET | `/api/admin/system` | 200 |
+| POST | `/api/admin/system/checks/:kind` | 200 |
+
+## 运行状态与认证
+
+### `GET /healthz`
+
+数据库在 2 秒内可连接时：
+
+```json
+{
+  "status": "ok",
+  "version": "v1.2.3"
+}
+```
+
+数据库不可用时返回 503，`status` 为 `down`。
+
+### `GET /auth/github/login`
+
+开始普通评论用户的 GitHub OAuth 登录。
+
+查询参数：
+
+| 参数 | 必需 | 说明 |
+|---|---|---|
+| `return_to` | 否 | 登录后返回地址；只接受 `SITE_ORIGIN` 本身或其站内路径，其他值回落到站点首页 |
+
+该入口按客户端 IP 限制为每分钟 10 次。服务设置 10 分钟有效的 HttpOnly OAuth
+state Cookie，并以 302 跳转到 GitHub。
+
+### `GET /auth/github/callback`
+
+由 GitHub OAuth App 调用，应用客户端不应直接调用。回调会校验 state、读取 GitHub
+用户资料与主邮箱、写入用户和会话，然后以 303 跳转到 `return_to`。失败时普通登录
+返回站内地址并附加 `comment_login=failed`；站长登录失败跳转
+`/admin/access-denied`。
+
+### `GET /admin/login`
+
+开始站长专用 OAuth 登录，成功后固定返回 `PUBLIC_URL/admin`。如果 GitHub numeric
+ID 不等于 `OWNER_GITHUB_ID`，不会创建会话。
+
+### `POST /auth/logout`
+
+删除当前服务端会话并清除 Cookie。无请求体，成功返回 204。
+
+```bash
+curl -i -X POST 'https://comments.example.com/auth/logout' \
+  -H 'Origin: https://blog.example.com' \
+  -b cookies.txt
+```
+
+### `GET|POST /unsubscribe`
+
+邮件中的退订入口，查询参数 `token` 必需。该接口不依赖会话，也不校验 Origin；成功
+后幂等地将对应用户的 `notify_replies` 设为 `false`，返回不可缓存的 HTML 页面。无效
+或被篡改的 token 返回 400 HTML。
+
+## 当前用户
+
+### `GET /api/me`
+
+匿名访问：
+
+```json
+{
+  "user": null
+}
+```
+
+登录后：
+
+```json
+{
+  "user": {
+    "id": 12,
+    "login": "octocat",
+    "name": "The Octocat",
+    "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+    "email": "octocat@example.com"
+  },
+  "is_owner": false,
+  "notify_replies": true,
+  "banned": false,
+  "ban_reason": null
+}
+```
+
+`email` 仅在当前用户自己的响应中出现。
+
+### `PATCH /api/me`
+
+```json
+{
+  "notify_replies": false
+}
+```
+
+`notify_replies` 必须是布尔值。响应结构与登录后的 `GET /api/me` 相同。
+
+## 页面与评论
+
+页面 `key` 是博客 pathname，必须以 `/` 开头，最长 512 字节。服务会丢弃 query 和
+hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `..` 路径段。
+
+### `GET /api/pages/thread`
+
+查询参数：
+
+| 参数 | 必需 | 说明 |
+|---|---|---|
+| `key` | 是 | 页面 pathname |
+| `cursor` | 否 | 响应中的不透明 `next_cursor` |
+| `limit` | 否 | 每页顶层评论数，默认 50，范围 1–100 |
+
+分页只限制顶层评论；每个已选顶层评论的完整回复子树会一起返回。
+
+```json
+{
+  "page": {
+    "id": 8,
+    "key": "/posts/hello",
+    "title": "Hello",
+    "reactions": {"heart": 3},
+    "viewer_reactions": ["heart"]
+  },
+  "comments": [
+    {
+      "id": 42,
+      "parent_id": null,
+      "depth": 0,
+      "user": {
+        "id": 12,
+        "login": "octocat",
+        "name": "The Octocat",
+        "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+        "is_owner": false
+      },
+      "body_html": "<p>Hello</p>\n",
+      "body_md": "Hello",
+      "created_at": "2026-08-22T05:38:25Z",
+      "edited_at": null,
+      "reactions": {"+1": 2},
+      "viewer_reactions": ["+1"],
+      "can_edit": true,
+      "can_delete": true
+    }
+  ],
+  "next_cursor": null,
+  "total_comments": 1
+}
+```
+
+只有当前用户可以编辑该评论时才返回 `body_md`。软删除评论只返回占位字段：
+
+```json
+{
+  "id": 42,
+  "parent_id": null,
+  "depth": 0,
+  "deleted": true
+}
+```
+
+页面尚不存在时，`page` 和 `next_cursor` 为 `null`，`comments` 为空数组，
+`total_comments` 为 0。
+
+### `GET /api/pages/counts`
+
+同名查询参数 `key` 可重复，至少 1 个、最多 50 个。响应按规范化后的 key 建索引；
+未知页面返回零值。
+
+```http
+GET /api/pages/counts?key=/posts/hello&key=/posts/other
+```
+
+```json
+{
+  "/posts/hello": {
+    "comments": 12,
+    "reactions": {"heart": 3, "rocket": 1}
+  },
+  "/posts/other": {
+    "comments": 0,
+    "reactions": {}
+  }
+}
+```
+
+### `POST /api/comments`
+
+```json
+{
+  "key": "/posts/hello",
+  "title": "Hello",
+  "parent_id": null,
+  "body_md": "支持 **Markdown**。"
+}
+```
+
+| 字段 | 约束 |
+|---|---|
+| `key` | 必需，页面 pathname |
+| `title` | 可为空，最多 200 个 Unicode 字符 |
+| `parent_id` | 可空；非空时父评论必须属于同一页面且未删除 |
+| `body_md` | trim 后 1–10000 个 Unicode 字符 |
+
+最大回复深度为 50。每个用户 15 秒内只能创建 1 条评论，滚动 1 小时内最多 20 条；
+统计包含之后被软删除的评论。成功返回 201 和新建的评论对象。
+
+### `PATCH /api/comments/:id`
+
+仅评论作者可以编辑，站长不能代替作者编辑。
+
+```json
+{
+  "body_md": "更新后的 Markdown"
+}
+```
+
+成功返回 200 和更新后的评论对象。编辑不会发送邮件。
+
+### `DELETE /api/comments/:id`
+
+作者或站长可以软删除未删除的评论，成功返回 204。封禁用户不能删除。重复删除返回
+404。删除不会直接删除回复；读取线程时该评论显示为占位节点。
+
+## Reactions
+
+支持的 emoji 名称与 GitHub 对齐：
+
+```text
++1  -1  laugh  hooray  confused  heart  rocket  eyes
+```
+
+### `PUT /api/reactions`
+
+幂等添加 reaction。评论目标：
+
+```json
+{
+  "target_type": "comment",
+  "target_id": 42,
+  "emoji": "heart"
+}
+```
+
+页面目标使用 `key`；`title` 可选，页面不存在时会创建：
+
+```json
+{
+  "target_type": "page",
+  "key": "/posts/hello",
+  "title": "Hello",
+  "emoji": "rocket"
+}
+```
+
+### `DELETE /api/reactions`
+
+请求体与 `PUT` 相同，幂等移除 reaction。两个接口都返回目标的最新汇总：
+
+```json
+{
+  "reactions": {"heart": 3, "rocket": 1},
+  "viewer_reactions": ["heart"]
+}
+```
+
+reaction 修改按用户限制为每分钟 60 次。匿名或封禁用户不能修改；已删除评论返回 404。
+reaction 不触发邮件通知。
+
+### giscus 导入
+
+`import-giscus` 和站长导入任务会导入 Discussion、评论及回复上的 reactions，并分页
+读取全部数据。映射如下：
+
+| GitHub `ReactionContent` | 本服务 `emoji` |
+|---|---|
+| `THUMBS_UP` | `+1` |
+| `THUMBS_DOWN` | `-1` |
+| `LAUGH` | `laugh` |
+| `HOORAY` | `hooray` |
+| `CONFUSED` | `confused` |
+| `HEART` | `heart` |
+| `ROCKET` | `rocket` |
+| `EYES` | `eyes` |
+
+Discussion reaction 写到页面，评论和回复 reaction 写到对应评论。同一用户、目标和 emoji
+重复导入时不会重复计数。未知类型或缺少用户的 reaction 会被跳过；仅参与 reaction 的
+用户也会被导入。
+
+## 站长 API
+
+站长响应可能包含完整用户邮箱或收件邮箱，因此仅允许站长会话访问，并且全部禁止
+缓存。管理查询中的 `before_id` 默认传 0，`limit` 为 0 时使用 50，大于 100 时按
+100 处理。
+
+### 概览
+
+#### `GET /api/admin/overview`
+
+```json
+{
+  "comments": {"total": 120, "recent": 8, "deleted": 3},
+  "users": {"total": 40, "banned": 1, "recent_active": 6},
+  "mail": {
+    "pending": 2,
+    "dead": 1,
+    "oldest_pending_at": "2026-08-22T05:30:00Z"
+  },
+  "latest_job": {
+    "id": 9,
+    "kind": "import_giscus",
+    "status": "succeeded",
+    "started_at": "2026-08-22T05:31:00Z",
+    "finished_at": "2026-08-22T05:32:00Z",
+    "created_at": "2026-08-22T05:30:59Z",
+    "updated_at": "2026-08-22T05:32:00Z"
+  },
+  "recent_audit": [],
+  "version": "v1.2.3",
+  "started_at": "2026-08-22T04:00:00Z",
+  "uptime_seconds": 5890
+}
+```
+
+`recent` 和 `recent_active` 使用最近 24 小时口径，评论后来被软删除仍计入当时活动。
+
+### 审计日志
+
+#### `POST /api/admin/audit/query`
+
+```json
+{
+  "before_id": 0,
+  "limit": 50,
+  "action": "comment.delete",
+  "resource_type": "comment",
+  "outcome": "succeeded"
+}
+```
+
+`resource_type` 可选值：`comment`、`user`、`outbox`、`job`、`system`。
+`outcome` 可选值：`succeeded`、`rejected`、`failed`。`action` 为空表示全部；非空时
+允许小写字母、数字及 `._-:`，最长 64 字节。
+
+```json
+{
+  "items": [
+    {
+      "id": 28,
+      "actor_user_id": 1,
+      "action": "comment.delete",
+      "resource_type": "comment",
+      "resource_id": "42",
+      "outcome": "succeeded",
+      "request_id": "admin-7",
+      "created_at": "2026-08-22T05:38:25Z"
+    }
+  ],
+  "next_before_id": 28
+}
+```
+
+响应不会返回审计 metadata。
+
+### 评论管理
+
+#### `POST /api/admin/comments/query`
+
+```json
+{
+  "search": "hello",
+  "state": "live",
+  "page_key": "/posts/hello",
+  "created_after": "2026-08-01T00:00:00Z",
+  "created_before": "2026-08-31T23:59:59Z",
+  "before_id": 0,
+  "limit": 50
+}
+```
+
+- `search` 为空表示全部；非空时 3–200 个字符，不区分大小写地部分匹配正文、作者
+  login 或页面 key。`%`、`_` 和反斜杠按普通字符处理。
+- `state` 可为 `live`、`deleted` 或空。
+- 时间边界均包含端点，且开始时间不能晚于结束时间。
+- `page_key` 非空时精确匹配。
+
+响应的 `items` 包含 `body_md`、页面、作者和可选的父评论上下文，但不包含
+`body_html` 或用户邮箱：
+
+```json
+{
+  "items": [
+    {
+      "id": 43,
+      "parent_id": 42,
+      "depth": 1,
+      "body_md": "回复内容",
+      "page_key": "/posts/hello",
+      "page_title": "Hello",
+      "author": {
+        "id": 13,
+        "github_id": 583232,
+        "login": "reply-user",
+        "name": "Reply User",
+        "avatar_url": "https://avatars.githubusercontent.com/u/583232"
+      },
+      "created_at": "2026-08-22T05:38:25Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "parent": {
+        "id": 42,
+        "body_md": "父评论",
+        "author": {"login": "octocat", "name": "The Octocat"},
+        "created_at": "2026-08-22T05:30:00Z",
+        "deleted_at": null
+      }
+    }
+  ]
+}
+```
+
+#### `DELETE /api/admin/comments/:id`
+
+软删除当前仍为 live 的评论，成功返回 204；不存在返回 404，已删除返回 409。操作和
+审计日志在同一事务提交。
+
+#### `POST /api/admin/comments/:id/restore`
+
+恢复软删除评论，成功返回 204；不存在返回 404，当前已是 live 返回 409。恢复时会将
+该评论仍为 `pending` 或 `dead` 的历史邮件永久改为 `cancelled`，不会补发。
+
+### 用户管理
+
+#### `POST /api/admin/users/query`
+
+```json
+{
+  "search": "octocat@example.com",
+  "state": "live",
+  "before_id": 0,
+  "limit": 50
+}
+```
+
+- 完整邮箱不区分大小写精确匹配。
+- 正整数精确匹配 GitHub numeric ID。
+- 其他文本不区分大小写地部分匹配 login 或邮箱，非空时至少 3 个字符。
+- `state` 可为 `live`、`banned` 或空。
+
+```json
+{
+  "items": [
+    {
+      "id": 12,
+      "github_id": 583231,
+      "login": "octocat",
+      "name": "The Octocat",
+      "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+      "email": "octocat@example.com",
+      "email_source": "oauth",
+      "notify_replies": true,
+      "banned_at": null,
+      "ban_reason": null,
+      "comment_count": 12,
+      "last_comment_at": "2026-08-22T05:30:00Z"
+    }
+  ]
+}
+```
+
+评论统计包含软删除评论。响应中的邮箱保留原始大小写，不脱敏。
+`email_source` 可为 `oauth`、`public_profile`、`commit` 或 `null`。
+
+#### `POST /api/admin/users/:id/ban`
+
+请求体可省略；存在时：
+
+```json
+{
+  "reason": "spam",
+  "delete_comments": true
+}
+```
+
+`reason` trim 后最多 500 个字符。站长不能封禁自己。`delete_comments` 为 true 时，
+同一事务内软删除该用户全部评论。成功返回更新后的用户对象；已经封禁返回 409。
+
+#### `DELETE /api/admin/users/:id/ban`
+
+解除封禁并返回更新后的用户对象。当前未封禁返回 409。该操作不会自动恢复评论。
+
+#### `GET /api/admin/bans`
+
+兼容接口，仅返回封禁用户。可选查询参数 `before_id`；每页固定最多 100 条。
+
+```json
+{
+  "users": []
+}
+```
+
+末页会省略 `next_before_id`。
+
+### 邮件队列
+
+#### `POST /api/admin/outbox/query`
+
+```json
+{
+  "search": "reader@example.com",
+  "status": "dead",
+  "kind": "reply",
+  "created_after": null,
+  "created_before": null,
+  "before_id": 0,
+  "limit": 50
+}
+```
+
+- 完整邮箱精确匹配；其他文本部分匹配收件邮箱，非空时至少 3 个字符。
+- `status`：`pending`、`sent`、`dead`、`cancelled` 或空。
+- `kind`：`owner_new_comment`、`reply` 或空。
+- 时间边界均包含端点。
+
+```json
+{
+  "items": [
+    {
+      "id": 31,
+      "to_email": "reader@example.com",
+      "subject": "有新回复",
+      "kind": "reply",
+      "comment_id": 43,
+      "status": "dead",
+      "attempts": 5,
+      "next_attempt_at": "2026-08-22T05:40:00Z",
+      "created_at": "2026-08-22T05:30:00Z",
+      "sent_at": null,
+      "error_class": "connection_failed"
+    }
+  ]
+}
+```
+
+响应不包含邮件正文、headers 或原始 SMTP 错误。`error_class` 是稳定分类。
+非空分类只会是 `timeout`、`authentication_failed`、`connection_failed` 或
+`delivery_failed`。
+
+#### `POST /api/admin/outbox/:id/cancel`
+
+仅 `pending` 邮件可取消，成功返回 204；其他状态返回 409。
+
+#### `POST /api/admin/outbox/:id/retry`
+
+仅 `dead` 邮件可重试。成功将其置为 `pending` 并返回 204；其他状态返回 409。
+
+### 维护任务
+
+系统同一时间最多有一个 `queued` 或 `running` 任务；冲突时返回 409。
+
+#### `POST /api/admin/jobs/import`
+
+```json
+{
+  "repo": "owner/blog",
+  "categories": ["Announcements", "Memos"],
+  "dry_run": true
+}
+```
+
+- `repo` 必须是有效的 `owner/repo`。
+- `categories` trim、去重并保序；至少 1 项、最多 20 项，每项最多 100 个字符。
+- `dry_run: true` 只检查映射，不写业务数据。
+- 首次直接创建正式任务前，必须由同一站长在最近 30 分钟内完成参数完全匹配的成功
+  预演。重试既有终态任务不重新检查该 30 分钟门禁。
+- 服务端未配置 `GITHUB_TOKEN` 时返回 409。
+
+成功返回 201 和任务对象。
+
+#### `POST /api/admin/jobs/rerender`
+
+```json
+{
+  "batch": 500
+}
+```
+
+`batch` 范围为 1–10000。任务会在一个数据库事务和 comments 表写锁内重新渲染全部
+评论；提交前失败会回滚全部更新。
+
+#### `POST /api/admin/jobs/query`
+
+```json
+{
+  "before_id": 0,
+  "limit": 50,
+  "kind": "import_giscus",
+  "status": "running"
+}
+```
+
+`kind` 可为 `import_giscus`、`rerender` 或空。`status` 可为 `queued`、`running`、
+`succeeded`、`failed`、`cancelled`、`interrupted` 或空。
+
+#### `GET /api/admin/jobs/:id`
+
+返回单个安全任务视图。查询列表与单个任务使用相同结构：
+
+```json
+{
+  "id": 9,
+  "kind": "import_giscus",
+  "status": "succeeded",
+  "params": {
+    "repo": "owner/blog",
+    "categories": ["Announcements"],
+    "dry_run": false
+  },
+  "progress": {},
+  "result": {
+    "comments_new": 20,
+    "comments_existing": 0,
+    "users_new": 8,
+    "emails_public": 5,
+    "emails_commit": 2,
+    "emails_none": 1,
+    "reactions_new": 14
+  },
+  "started_at": "2026-08-22T05:31:00Z",
+  "finished_at": "2026-08-22T05:32:00Z",
+  "created_at": "2026-08-22T05:30:59Z",
+  "updated_at": "2026-08-22T05:32:00Z"
+}
+```
+
+失败任务可能包含固定的 `error_code` 与脱敏 `error_summary`。任务响应不会返回 GitHub
+token、邮箱、评论正文或原始远端/数据库错误。
+
+#### `POST /api/admin/jobs/:id/cancel`
+
+返回 202。`queued` 任务直接变为 `cancelled`；`running` 任务记录取消请求，由 runner
+协作终止。终态任务返回 409。
+
+#### `POST /api/admin/jobs/:id/retry`
+
+仅 `failed`、`cancelled` 或 `interrupted` 任务可重试，成功创建新任务并返回 201。
+响应中的 `retry_of` 指向原任务。导入任务仍要求服务端配置 GitHub token。
+
+### 系统状态与连通检查
+
+#### `GET /api/admin/system`
+
+仅返回公开配置、布尔能力和进程内最近检查结果，不返回数据库 DSN、SMTP 密码或
+GitHub token。
+
+```json
+{
+  "version": "v1.2.3",
+  "started_at": "2026-08-22T04:00:00Z",
+  "uptime_seconds": 5890,
+  "site_origin": "https://blog.example.com",
+  "public_url": "https://comments.example.com",
+  "configured": {
+    "database": true,
+    "smtp": true,
+    "github_import": true
+  },
+  "checks": {
+    "database": {
+      "kind": "database",
+      "status": "ok",
+      "checked_at": "2026-08-22T05:35:00Z"
+    }
+  }
+}
+```
+
+检查结果保存在当前进程内，重启后清空。
+
+#### `POST /api/admin/system/checks/:kind`
+
+`kind` 可为 `database`、`smtp` 或 `github`。每次检查最多运行 3 秒，并写入审计日志。
+
+```json
+{
+  "kind": "smtp",
+  "status": "failed",
+  "code": "smtp_check_failed",
+  "checked_at": "2026-08-22T05:38:25Z"
+}
+```
+
+`status` 可为：
+
+- `ok`：检查成功。
+- `failed`：已配置但连接或请求失败；`code` 为固定分类，不包含原始错误。
+- `unavailable`：未配置或当前没有对应 checker；`code` 为 `not_configured` 或
+  `checker_unavailable`。
+
+## 调用示例
+
+浏览器登录后，可以使用导出的 Cookie 调试普通 API：
+
+```bash
+curl 'https://comments.example.com/api/pages/thread?key=/posts/hello&limit=20' \
+  -b cookies.txt
+```
+
+修改请求必须发送精确 Origin 和 JSON Content-Type：
+
+```bash
+curl -X PUT 'https://comments.example.com/api/reactions' \
+  -H 'Origin: https://blog.example.com' \
+  -H 'Content-Type: application/json' \
+  -b cookies.txt \
+  --data '{"target_type":"comment","target_id":42,"emoji":"heart"}'
+```
+
+站长 API 使用同一个 `bc_session` Cookie，但该会话必须属于 `OWNER_GITHUB_ID`：
+
+```bash
+curl -X POST 'https://comments.example.com/api/admin/users/query' \
+  -H 'Origin: https://comments.example.com' \
+  -H 'Content-Type: application/json' \
+  -b owner-cookies.txt \
+  --data '{"search":"reader@example.com","state":"","before_id":0,"limit":50}'
+```
