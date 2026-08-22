@@ -19,7 +19,16 @@ var memoTitle = regexp.MustCompile(`^memo/([A-Za-z0-9_-]+)$`)
 
 // MapTitle 把 Discussion 标题映射为 page.key：
 // 分类 Memos 用 giscus 的 specific 映射 `memo/<id>` → `/memos/<id>`；其他分类用 pathname 映射，
-// 标题必须以 / 开头，并按 §3.7 规范化。不符合返回 ok=false。
+// 标题按 §3.7 规范化。不符合返回 ok=false。
+//
+// pathname 标题的前导 / 是可选的：giscus 是否把它写进 Discussion 标题取决于站点侧怎么传 term，
+// 两种形态都得接受，否则整个分类会被静默跳过。缺前导 / 时补上再走同一套校验——补 / 不放松任何
+// 安全判定，`..`/反斜杠/百分号转义段仍由 validPathnameTitle 拒绝，空白与控制字符仍由
+// NormalizeKey 拒绝（所以散文标题不会被误当成页面）。
+//
+// 代价是「单个词」的标题（如 `Welcome`）会映射成 `/Welcome` 而不再被拒。这是有意的：
+// 无法在标题层面区分它是页面还是随便写的讨论。防线是「只导入显式选中的分类」加上
+// --dry-run 先看逐条映射结果。
 func MapTitle(category, title string) (string, bool) {
 	title = strings.TrimSpace(title)
 	var raw string
@@ -30,8 +39,11 @@ func MapTitle(category, title string) (string, bool) {
 		}
 		raw = "/memos/" + match[1]
 	} else {
-		if !strings.HasPrefix(title, "/") {
+		if title == "" {
 			return "", false
+		}
+		if !strings.HasPrefix(title, "/") {
+			title = "/" + title
 		}
 		if !validPathnameTitle(title) {
 			return "", false

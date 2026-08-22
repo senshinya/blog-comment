@@ -524,8 +524,10 @@ GitHub GraphQL。按分类翻页取 Discussion → comments → replies，每层
 
 | giscus 分类 | Discussion 标题 | page.key |
 |---|---|---|
-| Announcements（pathname 映射） | `/some-post` | 规范化后原样 |
+| Announcements（pathname 映射） | `/some-post` 或 `some-post` | 规范化后原样 |
 | Memos（specific 映射） | `memo/<id>` | `/memos/<id>` |
+
+pathname 映射的**前导 `/` 可选**：giscus 是否把它写进 Discussion 标题取决于站点侧怎么传 term，两种形态都接受，缺失时补上再走同一套校验。补 `/` 不放松安全判定——`..` 段、百分号转义的 `..`、反斜杠仍拒；空白、控制字符、非法 UTF-8 由 §3.7 的 key 规范化拒。副作用是单段标题（`Welcome`）会映射成 `/Welcome`，靠「只导入显式选中的分类」+ `--dry-run` 预览把关。
 
 标题不符合任一模式的 Discussion 跳过并打印。`page.title` 从 `SITE_ORIGIN + key` 抓 `og:title`（失败留空）。
 

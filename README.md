@@ -140,6 +140,15 @@ Web UI：http://localhost:8025
 
 先用 `--dry-run` 检查各 Discussion 标题到页面路径的映射；确认无误后去掉该参数正式写入数据库。`--category` 可重复指定，处理顺序与命令行顺序一致。
 
+标题按分类走两套映射：
+
+| 分类 | Discussion 标题 | page.key |
+|---|---|---|
+| `Memos`（giscus specific 映射） | `memo/<id>`，`<id>` 限 `A-Za-z0-9_-` | `/memos/<id>` |
+| 其他分类（giscus pathname 映射） | `/posts/hello` 或 `posts/hello`（**前导 `/` 可选**，giscus 是否写入取决于站点侧怎么传 term） | 规范化后的 pathname，如 `/posts/hello` |
+
+pathname 映射会丢弃 query 与 hash、折叠重复 `/`、去掉末尾 `/`。含空白或控制字符（散文标题）、`..` 段、百分号转义的 `..`、反斜杠、非法 UTF-8 的标题一律跳过并打印。注意「单个词」的标题（如 `Welcome`）会被当作 pathname 映射成 `/Welcome`——标题层面无法区分它是页面还是随手开的讨论，所以要靠**只选真正承载评论的分类** + 先跑 `--dry-run` 看逐条结果来把关。
+
 ```bash
 printf 'GitHub token: '
 IFS= read -rs GITHUB_TOKEN

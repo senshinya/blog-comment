@@ -23,10 +23,23 @@ func TestMapTitle(t *testing.T) {
 		{name: "whitespace query hash and duplicate slash", category: "Announcements", title: "  /a//b?x=1#h ", want: "/a/b", ok: true},
 		{name: "root", category: "Announcements", title: "/", want: "/", ok: true},
 		{name: "blank", category: "Announcements", title: "   ", ok: false},
-		{name: "missing leading slash", category: "Announcements", title: "posts/hello", ok: false},
-		{name: "memo syntax outside category", category: "Announcements", title: "memo/12", ok: false},
 		{name: "random title", category: "Announcements", title: "Some random title", ok: false},
 		{name: "invalid utf8", category: "Announcements", title: "/\xff", ok: false},
+
+		// giscus 是否把前导 / 写进标题取决于站点侧怎么传 term，两种形态都要接受。
+		{name: "no leading slash", category: "Announcements", title: "posts/hello", want: "/posts/hello", ok: true},
+		{name: "no leading slash trailing slash", category: "Announcements", title: "fiddling/macos-26-trial/", want: "/fiddling/macos-26-trial", ok: true},
+		{name: "no leading slash nested", category: "Announcements", title: "projects/mydb/mydb7", want: "/projects/mydb/mydb7", ok: true},
+		{name: "no leading slash single segment", category: "Announcements", title: "friends/", want: "/friends", ok: true},
+		{name: "no leading slash underscore segment", category: "Announcements", title: "notes/system_architect/knowledge/knowledge1", want: "/notes/system_architect/knowledge/knowledge1", ok: true},
+		{name: "no leading slash query and hash", category: "Announcements", title: "  a//b?x=1#h ", want: "/a/b", ok: true},
+		// 补前导 / 不放松任何安全判定。
+		{name: "no leading slash parent segment", category: "Announcements", title: "../etc/passwd", ok: false},
+		{name: "no leading slash percent encoded parent segment", category: "Announcements", title: "%2e%2e/etc/passwd", ok: false},
+		{name: "no leading slash backslash", category: "Announcements", title: `posts\hello`, ok: false},
+		{name: "no leading slash invalid utf8", category: "Announcements", title: "posts/\xff", ok: false},
+		// memo 语义仍然只在 Memos 分类生效：这里只当成普通 pathname，不会变成 /memos/12。
+		{name: "memo syntax outside category", category: "Announcements", title: "memo/12", want: "/memo/12", ok: true},
 		{name: "memo numeric", category: "Memos", title: "memo/12", want: "/memos/12", ok: true},
 		{name: "memo opaque id", category: "Memos", title: "memo/abc-DEF", want: "/memos/abc-DEF", ok: true},
 		{name: "memo underscore id", category: "Memos", title: "memo/abc_DEF", want: "/memos/abc_DEF", ok: true},
