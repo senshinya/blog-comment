@@ -448,8 +448,8 @@ func TestComment_RootsSupportStableDescendingOrder(t *testing.T) {
 	pg := mkPage(t, s, "/ordered-roots")
 	base := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
 	var roots []*store.Comment
-	for i := range 4 {
-		at := base.Add(time.Duration(i) * time.Second)
+	for range 4 {
+		at := base
 		roots = append(roots, insert(t, s, store.InsertCommentParams{
 			PageID: pg.ID, UserID: u.ID, CreatedAt: &at,
 		}))

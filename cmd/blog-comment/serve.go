@@ -69,7 +69,7 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 	sessions := auth.NewSessionsWithSameSite(st, cfg.CookieSecure, cfg.CookieSameSite, cfg.OwnerGitHubID)
 	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
-	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID, cfg.PublicURL)
+	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID, cfg.PublicURL, cfg.SessionSecret)
 	systemCheckers := map[admin.CheckKind]admin.Checker{
 		admin.CheckDatabase: admin.NewDatabaseChecker(st),
 		admin.CheckSMTP:     notify.NewSMTPSender(cfg.SMTP),

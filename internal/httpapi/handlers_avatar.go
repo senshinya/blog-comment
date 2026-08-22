@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/comment"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
@@ -27,6 +28,7 @@ const (
 type avatarHandler struct {
 	store  *store.Store
 	client *http.Client
+	key    []byte
 }
 
 func validAvatarSource(raw string) (*url.URL, bool) {
@@ -73,6 +75,10 @@ func (h avatarHandler) get(c *gin.Context) {
 	userID, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
 	if err != nil || userID <= 0 {
 		writeError(c, apperr.Invalid("user_id", "必须是正整数"))
+		return
+	}
+	if !comment.VerifyPublicAvatarToken(h.key, userID, c.Param("token")) {
+		avatarFailure(c, http.StatusNotFound, "not_found", "头像不存在")
 		return
 	}
 	user, err := h.store.GetUser(c.Request.Context(), userID)
@@ -122,6 +128,7 @@ func (h avatarHandler) get(c *gin.Context) {
 	c.Header("Cache-Control", avatarCacheControl)
 	c.Header("ETag", etag)
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Writer.Header().Del("X-Request-ID")
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return
@@ -130,6 +137,6 @@ func (h avatarHandler) get(c *gin.Context) {
 }
 
 func registerAvatar(r *gin.Engine, d Deps) {
-	h := avatarHandler{store: d.Store, client: newAvatarClient(d.AvatarClient)}
-	r.GET("/avatar/:user_id", Timeout(requestTimeout), h.get)
+	h := avatarHandler{store: d.Store, client: newAvatarClient(d.AvatarClient), key: append([]byte(nil), d.Cfg.SessionSecret...)}
+	r.GET("/avatar/:user_id/:token", Timeout(requestTimeout), h.get)
 }

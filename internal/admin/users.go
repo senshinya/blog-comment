@@ -117,6 +117,9 @@ func (s *Service) BanUser(
 	}
 	var result UserEntry
 	err := s.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.LockNotificationState(ctx); err != nil {
+			return err
+		}
 		current, err := tx.LockUserForUpdate(ctx, userID)
 		if err != nil {
 			return err

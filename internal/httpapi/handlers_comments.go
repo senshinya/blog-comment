@@ -67,7 +67,6 @@ func (h *handlers) createComment(c *gin.Context) {
 
 type pageSubscriptionRequest struct {
 	Key        string `json:"key"`
-	Title      string `json:"title"`
 	Subscribed *bool  `json:"subscribed"`
 }
 
@@ -83,7 +82,7 @@ func (h *handlers) putPageSubscription(c *gin.Context) {
 		return
 	}
 	subscribed, err := h.comments.SubscribePage(
-		c.Request.Context(), auth.ViewerFrom(c), req.Key, req.Title, *req.Subscribed,
+		c.Request.Context(), auth.ViewerFrom(c), req.Key, *req.Subscribed,
 	)
 	if err != nil {
 		writeError(c, err)

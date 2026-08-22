@@ -37,6 +37,12 @@ func unsubscribeMAC(secret []byte, payload string) []byte {
 	return m.Sum(nil)
 }
 
+func legacyUnsubscribeMAC(secret []byte, userID string) []byte {
+	m := hmac.New(sha256.New, unsubscribeKey(secret))
+	m.Write([]byte("unsub:" + userID))
+	return m.Sum(nil)
+}
+
 func encodeUnsubscribeToken(secret []byte, payload string) string {
 	raw := append([]byte(payload+"."), unsubscribeMAC(secret, payload)...)
 	return base64.RawURLEncoding.EncodeToString(raw)
@@ -68,7 +74,13 @@ func ParseUnsubscribeToken(secret []byte, token string) (UnsubscribeScope, error
 	}
 	payload := string(payloadPart)
 	if !hmac.Equal(mac, unsubscribeMAC(secret, payload)) {
-		return bad()
+		// v0.1.2 tokens were unscoped user IDs. Treat a valid legacy token as the
+		// global scope so already-delivered unsubscribe links survive the upgrade.
+		userID, parseErr := strconv.ParseInt(payload, 10, 64)
+		if parseErr != nil || userID <= 0 || !hmac.Equal(mac, legacyUnsubscribeMAC(secret, payload)) {
+			return bad()
+		}
+		return UnsubscribeScope{Kind: UnsubscribeGlobal, UserID: userID}, nil
 	}
 	parts := strings.Split(payload, ":")
 	if len(parts) < 2 {

@@ -86,7 +86,7 @@ func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
 		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, SiteOrigins: cfg.SiteOrigins(), Secret: cfg.SessionSecret,
 	}, st, sessions)
-	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID, cfg.PublicURL)
+	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID, cfg.PublicURL, cfg.SessionSecret)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	adminSvc := &admin.Service{Store: st, Version: "test", StartedAt: time.Now()}
 	d := Deps{

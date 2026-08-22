@@ -32,7 +32,7 @@ func newFixture(t *testing.T, ownerEmail string) *fixture {
 		OwnerEmail: ownerEmail, OwnerGitHubID: ownerGH,
 		SiteOrigin: "https://blog.example.com", PublicURL: "https://comment.example.com", Secret: secret,
 	}, func() { f.wakes.Add(1) })
-	f.svc = comment.NewService(f.st, n, ownerGH, "https://comment.example.com")
+	f.svc = comment.NewService(f.st, n, ownerGH, "https://comment.example.com", []byte("avatar-test-key"))
 	var tick int
 	f.svc.Now = func() time.Time { tick++; return time.Now().Add(time.Duration(tick) * time.Minute) }
 	return f
@@ -159,9 +159,11 @@ func TestNotifier_PageSubscriptionAndDirectReplyPriority(t *testing.T) {
 	pageSubscriber := f.user(t, 33, ptr("page@example.com"))
 	duplicateReply := f.user(t, 34, ptr(" PARENT@EXAMPLE.COM "))
 	ctx := context.Background()
+	_, err := f.st.UpsertPage(ctx, "/post", "帖子")
+	require.NoError(t, err)
 
 	for _, subscriber := range []*store.User{parent, pageSubscriber, duplicateReply} {
-		subscribed, err := f.svc.SubscribePage(ctx, viewer(subscriber), "/post", "帖子", true)
+		subscribed, err := f.svc.SubscribePage(ctx, viewer(subscriber), "/post", true)
 		require.NoError(t, err)
 		assert.True(t, subscribed)
 	}

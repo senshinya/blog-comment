@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,13 @@ func avatarPNG(t *testing.T) []byte {
 	return data
 }
 
+func avatarPath(t *testing.T, e *testEnv, userID int64) string {
+	t.Helper()
+	parsed, err := url.Parse(e.comments.PublicAvatarURL(userID))
+	require.NoError(t, err)
+	return parsed.Path
+}
+
 func TestAvatarProxy_HardenedFetchCacheAndNoSession(t *testing.T) {
 	image := avatarPNG(t)
 	var requests atomic.Int32
@@ -58,7 +66,8 @@ func TestAvatarProxy_HardenedFetchCacheAndNoSession(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	w := e.doFrom(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10), nil, e.cfg.TrustedSiteOrigins[0], &http.Cookie{
+	path := avatarPath(t, e, user.ID)
+	w := e.doFrom(http.MethodGet, path, nil, e.cfg.TrustedSiteOrigins[0], &http.Cookie{
 		Name: auth.CookieName, Value: "forged-session",
 	})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -70,13 +79,19 @@ func TestAvatarProxy_HardenedFetchCacheAndNoSession(t *testing.T) {
 	assert.NotEmpty(t, etag)
 	assert.Empty(t, w.Header().Values("Set-Cookie"))
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+	assert.Empty(t, w.Header().Get("X-Request-ID"), "公开缓存响应不得缓存请求级追踪 ID")
 
-	req := httptest.NewRequest(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10), nil)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Header.Set("If-None-Match", etag)
 	rec := httptest.NewRecorder()
 	e.router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNotModified, rec.Code)
 	assert.Equal(t, int32(2), requests.Load(), "ETag 来源是上游内容，条件请求仍需安全抓取")
+	assert.Empty(t, rec.Header().Get("X-Request-ID"))
+
+	forged := e.do(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10)+"/forged", nil)
+	assert.Equal(t, http.StatusNotFound, forged.Code)
+	assert.Equal(t, int32(2), requests.Load(), "伪造 capability 不得触发上游请求")
 }
 
 func TestAvatarProxy_RejectsUnsafeSourcesRedirectsSizeAndMIME(t *testing.T) {
@@ -108,7 +123,7 @@ func TestAvatarProxy_RejectsUnsafeSourcesRedirectsSizeAndMIME(t *testing.T) {
 			GitHubID: int64(8310 + i), Login: "unsafe", AvatarURL: raw,
 		})
 		require.NoError(t, err)
-		w := e.do(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10), nil)
+		w := e.do(http.MethodGet, avatarPath(t, e, user.ID), nil)
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	}
 	assert.Zero(t, requests.Load(), "不安全 URL 不得接触网络")
@@ -118,12 +133,49 @@ func TestAvatarProxy_RejectsUnsafeSourcesRedirectsSizeAndMIME(t *testing.T) {
 			GitHubID: int64(8320 + i), Login: path, AvatarURL: "https://avatars.githubusercontent.com/" + path,
 		})
 		require.NoError(t, err)
-		w := e.do(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10), nil)
+		w := e.do(http.MethodGet, avatarPath(t, e, user.ID), nil)
 		assert.Equal(t, http.StatusBadGateway, w.Code, path)
 		assert.NotContains(t, w.Body.String(), "evil.example")
 		assert.NotContains(t, w.Body.String(), "not an image")
 	}
 	assert.Equal(t, int32(3), requests.Load(), "跨源重定向的目标不得被请求")
+}
+
+func TestAvatarProxy_AllowsSameOriginRedirectAndSupportedFormats(t *testing.T) {
+	fixtures := map[string][]byte{
+		"jpeg": {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00},
+		"png":  avatarPNG(t),
+		"gif":  []byte("GIF89a\x01\x00\x01\x00"),
+		"webp": []byte("RIFF\x04\x00\x00\x00WEBPVP8 "),
+		"svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+	}
+	client := &http.Client{Transport: avatarRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/redirect" {
+			header := make(http.Header)
+			header.Set("Location", "https://avatars.githubusercontent.com/jpeg")
+			return avatarResponse(http.StatusFound, "", nil, header), nil
+		}
+		body, ok := fixtures[req.URL.Path[1:]]
+		if !ok {
+			return nil, errors.New("unexpected avatar path")
+		}
+		return avatarResponse(http.StatusOK, "application/octet-stream", body), nil
+	})}
+	e := newTestEnv(t, withAvatarClient(client))
+
+	for index, name := range []string{"redirect", "jpeg", "png", "gif", "webp", "svg"} {
+		user, err := e.store.UpsertUserFromOAuth(context.Background(), store.UpsertUserParams{
+			GitHubID: int64(8400 + index), Login: name, AvatarURL: "https://avatars.githubusercontent.com/" + name,
+		})
+		require.NoError(t, err)
+		w := e.do(http.MethodGet, avatarPath(t, e, user.ID), nil)
+		if name == "svg" {
+			assert.Equal(t, http.StatusBadGateway, w.Code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", name, w.Body.String())
+		assert.Contains(t, []string{"image/jpeg", "image/png", "image/gif", "image/webp"}, w.Header().Get("Content-Type"))
+	}
 }
 
 func TestAvatarProxy_Timeout(t *testing.T) {
@@ -140,7 +192,7 @@ func TestAvatarProxy_Timeout(t *testing.T) {
 	})
 	require.NoError(t, err)
 	started := time.Now()
-	w := e.do(http.MethodGet, "/avatar/"+strconv.FormatInt(user.ID, 10), nil)
+	w := e.do(http.MethodGet, avatarPath(t, e, user.ID), nil)
 	assert.Equal(t, http.StatusBadGateway, w.Code)
 	assert.Less(t, time.Since(started), time.Second)
 }

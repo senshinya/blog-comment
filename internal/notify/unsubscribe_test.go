@@ -1,6 +1,10 @@
 package notify_test
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +15,15 @@ import (
 )
 
 var secret = []byte(strings.Repeat("k", 32))
+
+func legacyToken(secret []byte, userID int64) string {
+	derived := hmac.New(sha256.New, secret)
+	derived.Write([]byte("unsubscribe"))
+	id := strconv.FormatInt(userID, 10)
+	mac := hmac.New(sha256.New, derived.Sum(nil))
+	mac.Write([]byte("unsub:" + id))
+	return base64.RawURLEncoding.EncodeToString(append([]byte(id+"."), mac.Sum(nil)...))
+}
 
 func TestUnsubscribeToken_RoundTrip(t *testing.T) {
 	global := notify.GlobalUnsubscribeToken(secret, 42)
@@ -31,6 +44,15 @@ func TestUnsubscribeToken_RoundTrip(t *testing.T) {
 	assert.Equal(t, int64(9), *scope.PageID)
 	assert.Equal(t, global, notify.GlobalUnsubscribeToken(secret, 42), "确定性")
 	assert.NotEqual(t, global, page, "作用域必须分离")
+}
+
+func TestUnsubscribeToken_AcceptsV012AsGlobal(t *testing.T) {
+	scope, err := notify.ParseUnsubscribeToken(secret, legacyToken(secret, 42))
+	require.NoError(t, err)
+	assert.Equal(t, notify.UnsubscribeScope{Kind: notify.UnsubscribeGlobal, UserID: 42}, scope)
+
+	_, err = notify.ParseUnsubscribeToken([]byte(strings.Repeat("z", 32)), legacyToken(secret, 42))
+	assert.ErrorIs(t, err, notify.ErrBadToken)
 }
 
 func TestUnsubscribeToken_Invalid(t *testing.T) {

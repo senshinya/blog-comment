@@ -28,6 +28,7 @@ func writePublicJSON(c *gin.Context, value any) {
 	etag := `"` + hex.EncodeToString(hash[:]) + `"`
 	c.Header("Cache-Control", publicReadCacheControl)
 	c.Header("ETag", etag)
+	c.Writer.Header().Del("X-Request-ID")
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return

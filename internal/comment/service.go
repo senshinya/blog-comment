@@ -2,6 +2,8 @@ package comment
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,18 +53,40 @@ type Service struct {
 	notifier      Notifier
 	ownerGitHubID int64
 	publicURL     string
+	avatarKey     []byte
 	Now           func() time.Time
 }
 
-func NewService(st *store.Store, n Notifier, ownerGitHubID int64, publicURL string) *Service {
+func NewService(st *store.Store, n Notifier, ownerGitHubID int64, publicURL string, avatarKey []byte) *Service {
 	if n == nil {
 		n = NopNotifier{}
 	}
-	return &Service{store: st, notifier: n, ownerGitHubID: ownerGitHubID, publicURL: strings.TrimRight(publicURL, "/"), Now: time.Now}
+	return &Service{
+		store: st, notifier: n, ownerGitHubID: ownerGitHubID, publicURL: strings.TrimRight(publicURL, "/"),
+		avatarKey: append([]byte(nil), avatarKey...), Now: time.Now,
+	}
 }
 
 func (s *Service) PublicAvatarURL(userID int64) string {
-	return s.publicURL + "/avatar/" + strconv.FormatInt(userID, 10)
+	id := strconv.FormatInt(userID, 10)
+	return s.publicURL + "/avatar/" + id + "/" + PublicAvatarToken(s.avatarKey, userID)
+}
+
+// PublicAvatarToken returns a stable, purpose-bound capability for a single public avatar.
+func PublicAvatarToken(secret []byte, userID int64) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("avatar-v1:" + strconv.FormatInt(userID, 10)))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// VerifyPublicAvatarToken prevents sequential database user IDs from becoming an enumeration API.
+func VerifyPublicAvatarToken(secret []byte, userID int64, token string) bool {
+	provided, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(provided) != sha256.Size {
+		return false
+	}
+	expected, err := base64.RawURLEncoding.DecodeString(PublicAvatarToken(secret, userID))
+	return err == nil && hmac.Equal(provided, expected)
 }
 
 type CreateParams struct {
@@ -138,6 +162,9 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 	var created *store.Comment
 	var author *store.User
 	err = s.store.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.LockNotificationState(ctx); err != nil {
+			return err
+		}
 		author, err = tx.LockUserForUpdate(ctx, v.User.ID)
 		if err != nil {
 			return err
@@ -195,7 +222,7 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 }
 
 // SubscribePage 把当前用户对单篇讨论的订阅设置为 desired state。
-func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey, rawTitle string, subscribed bool) (bool, error) {
+func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey string, subscribed bool) (bool, error) {
 	if !v.LoggedIn() {
 		return false, apperr.ErrUnauthorized
 	}
@@ -206,12 +233,11 @@ func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey, raw
 	if err != nil {
 		return false, err
 	}
-	title, err := validateTitle(rawTitle)
-	if err != nil {
-		return false, err
-	}
 	result := false
 	err = s.store.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.LockNotificationState(ctx); err != nil {
+			return err
+		}
 		user, err := tx.LockUserForUpdate(ctx, v.User.ID)
 		if err != nil {
 			return err
@@ -219,14 +245,12 @@ func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey, raw
 		if user.Banned() {
 			return apperr.ErrBanned
 		}
-		var page *store.Page
-		if subscribed {
-			page, err = tx.UpsertPage(ctx, key, title)
-		} else {
-			page, err = tx.GetPageByKey(ctx, key)
-			if errors.Is(err, apperr.ErrNotFound) {
-				return nil
+		page, err := tx.GetPageByKey(ctx, key)
+		if errors.Is(err, apperr.ErrNotFound) {
+			if subscribed {
+				return apperr.ErrNotFound
 			}
+			return nil
 		}
 		if err != nil {
 			return err

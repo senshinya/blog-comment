@@ -133,7 +133,7 @@ func corsWithOrigins(allowedForPath func(string) (map[string]struct{}, bool)) gi
 				h.Set("Access-Control-Allow-Credentials", "true")
 				h.Set("Access-Control-Expose-Headers", "X-Request-ID")
 			} else {
-				h.Set("Access-Control-Expose-Headers", "ETag, X-Request-ID")
+				h.Set("Access-Control-Expose-Headers", "ETag")
 			}
 			if c.Request.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
@@ -154,8 +154,12 @@ func isPublicReadPath(path string) bool {
 	if path == "/api/pages/counts" || path == "/api/comments/recent" {
 		return true
 	}
-	userID := strings.TrimPrefix(path, "/avatar/")
-	return userID != path && userID != "" && !strings.Contains(userID, "/")
+	avatarPath := strings.TrimPrefix(path, "/avatar/")
+	if avatarPath == path {
+		return false
+	}
+	parts := strings.Split(avatarPath, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
 }
 
 func originSet(origins []string) map[string]struct{} {
@@ -175,7 +179,8 @@ func isAdminPath(path string) bool {
 
 func isExtraSiteCORSPath(path string) bool {
 	switch path {
-	case "/api/me", "/api/pages/thread", "/api/pages/counts", "/api/comments", "/api/reactions",
+	case "/api/me", "/api/pages/thread", "/api/pages/thread/focus", "/api/pages/counts",
+		"/api/pages/subscription", "/api/comments", "/api/comments/preview", "/api/reactions",
 		"/auth/github/login", "/auth/logout":
 		return true
 	}

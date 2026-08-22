@@ -26,6 +26,13 @@ func (s *Store) lockNotificationState(ctx context.Context) error {
 	return err
 }
 
+// LockNotificationState establishes the single notification-state lock order for callers
+// that also need user, subscription, or outbox row locks. It must be the first lock in a
+// transaction so notification preference changes cannot deadlock recipient selection.
+func (s *Store) LockNotificationState(ctx context.Context) error {
+	return s.lockNotificationState(ctx)
+}
+
 // SetPageSubscription 把订阅设置为调用方给出的最终状态。写操作必须与调用方事务绑定。
 func (s *Store) SetPageSubscription(ctx context.Context, userID, pageID int64, subscribed bool) error {
 	if err := requireSubscriptionTx(s, "SetPageSubscription"); err != nil {
@@ -68,7 +75,7 @@ func (s *Store) LockPageSubscribers(ctx context.Context, pageID, excludeUserID i
 		JOIN users u ON u.id = ps.user_id
 		WHERE ps.page_id = $1 AND ps.user_id <> $2
 		ORDER BY u.id
-		FOR SHARE OF ps`, pageID, excludeUserID)
+		FOR SHARE OF ps, u`, pageID, excludeUserID)
 	if err != nil {
 		return nil, err
 	}

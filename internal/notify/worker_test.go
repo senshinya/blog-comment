@@ -364,6 +364,144 @@ func TestWorker_LocksCommentUntilSendTransactionFinishes(t *testing.T) {
 	assert.True(t, deleted.Deleted())
 }
 
+func TestPageUnsubscribeLinearizesWithWorker(t *testing.T) {
+	t.Run("worker first sends then unsubscribe persists", func(t *testing.T) {
+		base := storetest.Open(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		unsubscribeStore := openStoreWithApplicationName(t, ctx, "notify_page_unsubscribe_wait")
+		user, err := base.UpsertUserFromOAuth(ctx, store.UpsertUserParams{
+			GitHubID: 9101, Login: "subscriber", AvatarURL: "https://avatars.githubusercontent.com/u/9101",
+		})
+		require.NoError(t, err)
+		page, err := base.UpsertPage(ctx, "/worker-subscription", "Worker Subscription")
+		require.NoError(t, err)
+		commentRow, err := base.InsertComment(ctx, store.InsertCommentParams{
+			PageID: page.ID, UserID: user.ID, BodyMD: "x", BodyHTML: "<p>x</p>",
+		})
+		require.NoError(t, err)
+		require.NoError(t, base.Tx(ctx, func(tx *store.Store) error {
+			return tx.SetPageSubscription(ctx, user.ID, page.ID, true)
+		}))
+		now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+		inserted, err := base.EnqueueEmail(ctx, store.EnqueueEmailParams{
+			ToEmail: "subscriber@example.com", Subject: "x", BodyText: "x", BodyHTML: "x",
+			Kind: notify.KindPageSubscription, CommentID: &commentRow.ID, RecipientUserID: &user.ID,
+			SubscriptionPageID: &page.ID, NextAttemptAt: now.Add(-time.Second),
+		})
+		require.NoError(t, err)
+		require.True(t, inserted)
+
+		sender := &blockingSender{started: make(chan struct{}), release: make(chan struct{})}
+		t.Cleanup(func() {
+			select {
+			case <-sender.release:
+			default:
+				close(sender.release)
+			}
+		})
+		worker := notify.NewWorker(base, sender, quietLog())
+		worker.Now = func() time.Time { return now }
+		workerDone := make(chan error, 1)
+		go func() {
+			_, runErr := worker.RunOnce(ctx)
+			workerDone <- runErr
+		}()
+		select {
+		case <-sender.started:
+		case <-ctx.Done():
+			t.Fatal("worker did not reach sender")
+		}
+
+		unsubscribeDone := make(chan error, 1)
+		go func() {
+			unsubscribeDone <- unsubscribeStore.Tx(ctx, func(tx *store.Store) error {
+				if err := tx.SetPageSubscription(ctx, user.ID, page.ID, false); err != nil {
+					return err
+				}
+				return tx.CancelPageSubscriptionMail(ctx, user.ID, page.ID)
+			})
+		}()
+		waitForApplicationLock(t, ctx, base, "notify_page_unsubscribe_wait")
+		close(sender.release)
+		require.NoError(t, <-workerDone)
+		require.NoError(t, <-unsubscribeDone)
+		emails, err := base.ListOutboxByComment(ctx, commentRow.ID)
+		require.NoError(t, err)
+		require.Len(t, emails, 1)
+		assert.Equal(t, "sent", emails[0].Status)
+		subscribed, err := base.IsPageSubscribed(ctx, user.ID, page.ID)
+		require.NoError(t, err)
+		assert.False(t, subscribed)
+	})
+
+	t.Run("unsubscribe first prevents claim", func(t *testing.T) {
+		base := storetest.Open(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		user, err := base.UpsertUserFromOAuth(ctx, store.UpsertUserParams{
+			GitHubID: 9102, Login: "subscriber", AvatarURL: "https://avatars.githubusercontent.com/u/9102",
+		})
+		require.NoError(t, err)
+		page, err := base.UpsertPage(ctx, "/unsubscribe-first", "Unsubscribe First")
+		require.NoError(t, err)
+		commentRow, err := base.InsertComment(ctx, store.InsertCommentParams{
+			PageID: page.ID, UserID: user.ID, BodyMD: "x", BodyHTML: "<p>x</p>",
+		})
+		require.NoError(t, err)
+		require.NoError(t, base.Tx(ctx, func(tx *store.Store) error {
+			return tx.SetPageSubscription(ctx, user.ID, page.ID, true)
+		}))
+		now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+		inserted, err := base.EnqueueEmail(ctx, store.EnqueueEmailParams{
+			ToEmail: "subscriber@example.com", Subject: "x", BodyText: "x", BodyHTML: "x",
+			Kind: notify.KindPageSubscription, CommentID: &commentRow.ID, RecipientUserID: &user.ID,
+			SubscriptionPageID: &page.ID, NextAttemptAt: now.Add(-time.Second),
+		})
+		require.NoError(t, err)
+		require.True(t, inserted)
+
+		cancelled := make(chan struct{})
+		release := make(chan struct{})
+		unsubscribeDone := make(chan error, 1)
+		go func() {
+			unsubscribeDone <- base.Tx(ctx, func(tx *store.Store) error {
+				if err := tx.SetPageSubscription(ctx, user.ID, page.ID, false); err != nil {
+					return err
+				}
+				if err := tx.CancelPageSubscriptionMail(ctx, user.ID, page.ID); err != nil {
+					return err
+				}
+				close(cancelled)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+		select {
+		case <-cancelled:
+		case <-ctx.Done():
+			t.Fatal("unsubscribe transaction did not cancel the outbox row")
+		}
+		sender := &notify.MemorySender{}
+		worker := notify.NewWorker(base, sender, quietLog())
+		worker.Now = func() time.Time { return now }
+		claimed, err := worker.RunOnce(ctx)
+		require.NoError(t, err)
+		assert.Zero(t, claimed)
+		assert.Zero(t, sender.Count())
+		close(release)
+		require.NoError(t, <-unsubscribeDone)
+		emails, err := base.ListOutboxByComment(ctx, commentRow.ID)
+		require.NoError(t, err)
+		require.Len(t, emails, 1)
+		assert.Equal(t, "cancelled", emails[0].Status)
+	})
+}
+
 func TestWorker_ReverseOutboxOrderDoesNotDeadlockBulkDelete(t *testing.T) {
 	base := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

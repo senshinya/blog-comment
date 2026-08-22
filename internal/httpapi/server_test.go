@@ -145,6 +145,27 @@ func TestTrustedSiteOrigin_CannotUseOwnerPowersOnPublicAPI(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
 }
 
+func TestTrustedSiteOrigin_CoversFocusPreviewAndSubscription(t *testing.T) {
+	e := newTestEnv(t)
+	origin := e.cfg.TrustedSiteOrigins[0]
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/pages/thread/focus?key=/missing&comment_id=1"},
+		{http.MethodOptions, "/api/pages/subscription"},
+		{http.MethodOptions, "/api/comments/preview"},
+	} {
+		w := e.doFrom(tc.method, tc.path, nil, origin)
+		assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"), tc.path)
+		assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"), tc.path)
+		if tc.method == http.MethodOptions {
+			assert.Equal(t, http.StatusNoContent, w.Code, tc.path)
+		}
+	}
+}
+
 func TestCheckOrigin_OnLogout(t *testing.T) {
 	e := newTestEnv(t)
 	_, ck := e.loginAs(1, "alice")

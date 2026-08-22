@@ -2,6 +2,7 @@ package comment_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ const ownerGitHubID = 1000
 func newService(t *testing.T, n comment.Notifier) (*comment.Service, *store.Store) {
 	t.Helper()
 	st := storetest.Open(t)
-	return comment.NewService(st, n, ownerGitHubID, "https://comment.example.com"), st
+	return comment.NewService(st, n, ownerGitHubID, "https://comment.example.com", []byte("avatar-test-key")), st
 }
 
 func mkUser(t *testing.T, st *store.Store, githubID int64) *store.User {
@@ -59,7 +60,8 @@ func TestCreate_RootAndReply(t *testing.T) {
 	assert.True(t, root.CanEdit)
 	assert.True(t, root.CanDelete)
 	assert.Equal(t, "u1", root.User.Login)
-	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(u.ID, 10), root.User.AvatarURL)
+	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(u.ID, 10)+"/"+
+		comment.PublicAvatarToken([]byte("avatar-test-key"), u.ID), root.User.AvatarURL)
 	assert.False(t, root.User.IsOwner)
 	assert.Equal(t, map[string]int{}, root.Reactions)
 	assert.Equal(t, []string{}, root.ViewerReactions)
@@ -127,6 +129,12 @@ func TestPreview_UsesCanonicalPublishRendererWithoutWrites(t *testing.T) {
 	created, err := svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/preview", BodyMD: raw})
 	require.NoError(t, err)
 	assert.Equal(t, created.BodyHTML, preview)
+	editRaw := "~~edited~~\nwith break"
+	editPreview, err := svc.Preview(editRaw)
+	require.NoError(t, err)
+	edited, err := svc.Edit(ctx, viewer(u), created.ID, editRaw)
+	require.NoError(t, err)
+	assert.Equal(t, edited.BodyHTML, editPreview, "preview 和 edit 必须复用完全相同的渲染路径")
 
 	var beforeComments, beforeOutbox int
 	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM comments`).Scan(&beforeComments))
@@ -177,17 +185,19 @@ func TestPageSubscription_StandaloneAndCreateRollback(t *testing.T) {
 	svc, st := newService(t, recorder)
 	user := mkUser(t, st, 7521)
 
-	subscribed, err := svc.SubscribePage(ctx, viewer(user), "/unknown", "", false)
+	subscribed, err := svc.SubscribePage(ctx, viewer(user), "/unknown", false)
 	require.NoError(t, err)
 	assert.False(t, subscribed)
 	_, err = st.GetPageByKey(ctx, "/unknown")
 	assert.ErrorIs(t, err, apperr.ErrNotFound)
 
-	subscribed, err = svc.SubscribePage(ctx, viewer(user), "/standalone", "Standalone", true)
+	_, err = svc.SubscribePage(ctx, viewer(user), "/standalone", true)
+	assert.ErrorIs(t, err, apperr.ErrNotFound)
+	page, err := st.UpsertPage(ctx, "/standalone", "Standalone")
+	require.NoError(t, err)
+	subscribed, err = svc.SubscribePage(ctx, viewer(user), "/standalone", true)
 	require.NoError(t, err)
 	assert.True(t, subscribed)
-	page, err := st.GetPageByKey(ctx, "/standalone")
-	require.NoError(t, err)
 	isSubscribed, err := st.IsPageSubscribed(ctx, user.ID, page.ID)
 	require.NoError(t, err)
 	assert.True(t, isSubscribed)
@@ -385,6 +395,134 @@ type createResult struct {
 	err  error
 }
 
+func TestPreferenceFirstLocksNotificationStateBeforeUser(t *testing.T) {
+	base := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	blocker := openCommentServiceStore(t, ctx, "notification_user_blocker")
+	preferenceStore := openCommentServiceStore(t, ctx, "notification_preference_first")
+	createStore := openCommentServiceStore(t, ctx, "notification_state_create")
+	user := mkUser(t, base, 5150)
+
+	userLocked := make(chan struct{})
+	releaseUser := make(chan struct{})
+	preferenceUpdated := make(chan struct{})
+	releasePreference := make(chan struct{})
+	closeOnce := func(ch chan struct{}) {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+	t.Cleanup(func() {
+		closeOnce(releaseUser)
+		closeOnce(releasePreference)
+	})
+	blockerDone := make(chan error, 1)
+	go func() {
+		blockerDone <- blocker.Tx(ctx, func(tx *store.Store) error {
+			if _, err := tx.LockUserForUpdate(ctx, user.ID); err != nil {
+				return err
+			}
+			close(userLocked)
+			select {
+			case <-releaseUser:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-userLocked:
+	case <-ctx.Done():
+		t.Fatal("user blocker did not acquire the row lock")
+	}
+
+	preferenceDone := make(chan error, 1)
+	go func() {
+		preferenceDone <- preferenceStore.Tx(ctx, func(tx *store.Store) error {
+			if err := tx.SetNotifyReplies(ctx, user.ID, false); err != nil {
+				return err
+			}
+			close(preferenceUpdated)
+			select {
+			case <-releasePreference:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	waitForCommentServiceLock(t, ctx, base, "notification_preference_first")
+
+	svc := comment.NewService(createStore, comment.NopNotifier{}, ownerGitHubID, "https://comment.example.com", []byte("avatar-test-key"))
+	createDone := make(chan createResult, 1)
+	go func() {
+		view, err := svc.Create(ctx, viewer(user), comment.CreateParams{Key: "/notification-order", BodyMD: "x"})
+		createDone <- createResult{view: view, err: err}
+	}()
+	waitForCommentServiceLock(t, ctx, base, "notification_state_create")
+	require.Eventually(t, func() bool {
+		var waitEvent string
+		err := base.QueryRow(ctx, `
+			SELECT wait_event FROM pg_stat_activity
+			WHERE application_name = 'notification_state_create' AND state = 'active'`).Scan(&waitEvent)
+		return err == nil && strings.EqualFold(waitEvent, "advisory")
+	}, 2*time.Second, 10*time.Millisecond, "Create must wait on advisory before attempting the user row")
+
+	closeOnce(releaseUser)
+	require.NoError(t, <-blockerDone)
+	select {
+	case <-preferenceUpdated:
+	case <-ctx.Done():
+		t.Fatal("preference update did not acquire the user row after the blocker released")
+	}
+	closeOnce(releasePreference)
+	require.NoError(t, <-preferenceDone)
+	created := <-createDone
+	require.NoError(t, created.err)
+	require.NotNil(t, created.view)
+	updated, err := base.GetUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.False(t, updated.NotifyReplies)
+}
+
+func TestPreferenceChangeWaitsForInFlightCreate(t *testing.T) {
+	base := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	createStore := openCommentServiceStore(t, ctx, "notification_create_first")
+	preferenceStore := openCommentServiceStore(t, ctx, "notification_preference_wait")
+	user := mkUser(t, base, 5151)
+	notifier := &txOutboxNotifier{entered: make(chan struct{}), release: make(chan struct{})}
+	svc := comment.NewService(createStore, notifier, ownerGitHubID, "https://comment.example.com", []byte("avatar-test-key"))
+
+	createDone := make(chan createResult, 1)
+	go func() {
+		view, err := svc.Create(ctx, viewer(user), comment.CreateParams{Key: "/notification-create-first", BodyMD: "x"})
+		createDone <- createResult{view: view, err: err}
+	}()
+	select {
+	case <-notifier.entered:
+	case <-ctx.Done():
+		t.Fatal("create did not reach notifier barrier")
+	}
+
+	preferenceDone := make(chan error, 1)
+	go func() { preferenceDone <- preferenceStore.SetNotifyReplies(ctx, user.ID, false) }()
+	waitForCommentServiceLock(t, ctx, base, "notification_preference_wait")
+
+	close(notifier.release)
+	created := <-createDone
+	require.NoError(t, created.err)
+	require.NoError(t, <-preferenceDone)
+	updated, err := base.GetUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.False(t, updated.NotifyReplies)
+}
+
 func TestCreateWaitsForBanAndRejectsStaleViewer(t *testing.T) {
 	base := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -436,7 +574,7 @@ func TestCreateWaitsForBanAndRejectsStaleViewer(t *testing.T) {
 	}()
 	waitForCommentServiceLock(t, ctx, base, "comment_create_ban_mutation")
 
-	createSvc := comment.NewService(createStore, &txOutboxNotifier{}, ownerGitHubID, "https://comment.example.com")
+	createSvc := comment.NewService(createStore, &txOutboxNotifier{}, ownerGitHubID, "https://comment.example.com", []byte("avatar-test-key"))
 	createDone := make(chan createResult, 1)
 	go func() {
 		view, createErr := createSvc.Create(ctx, staleViewer, comment.CreateParams{Key: "/ban-late", BodyMD: "late"})
@@ -476,7 +614,7 @@ func TestBanWaitsForCreateThenDeletesNewComment(t *testing.T) {
 	owner := mkUser(t, base, ownerGitHubID)
 	target := mkUser(t, base, 5201)
 	notifier := &txOutboxNotifier{entered: make(chan struct{}), release: make(chan struct{})}
-	createSvc := comment.NewService(createStore, notifier, ownerGitHubID, "https://comment.example.com")
+	createSvc := comment.NewService(createStore, notifier, ownerGitHubID, "https://comment.example.com", []byte("avatar-test-key"))
 	createDone := make(chan createResult, 1)
 	go func() {
 		view, createErr := createSvc.Create(ctx, viewer(target), comment.CreateParams{Key: "/create-first", BodyMD: "new"})
@@ -664,12 +802,15 @@ func TestThread_OrderCursorAndFocusedContext(t *testing.T) {
 	r3 := insertAt(pg.ID, nil, 0, 3)
 	child := insertAt(pg.ID, &r2.ID, 1, 4)
 	deep := insertAt(pg.ID, &child.ID, 2, 5)
-	otherComment := insertAt(other.ID, nil, 0, 6)
+	lateSibling := insertAt(pg.ID, &r2.ID, 1, 7)
+	earlySibling := insertAt(pg.ID, &r2.ID, 1, 6)
+	otherComment := insertAt(other.ID, nil, 0, 8)
 
 	desc, err := svc.Thread(ctx, viewer(alice), "/focus", "desc", "", 2)
 	require.NoError(t, err)
 	require.NotNil(t, desc.NextCursor)
-	assert.Equal(t, []int64{r3.ID, r2.ID, child.ID, deep.ID}, commentViewIDs(desc.Comments))
+	assert.Equal(t, []int64{r3.ID, r2.ID, child.ID, deep.ID, earlySibling.ID, lateSibling.ID}, commentViewIDs(desc.Comments),
+		"desc 只反转顶层评论；同层回复仍按 created_at,id 升序")
 
 	page2, err := svc.Thread(ctx, viewer(alice), "/focus", "desc", *desc.NextCursor, 2)
 	require.NoError(t, err)
@@ -678,18 +819,24 @@ func TestThread_OrderCursorAndFocusedContext(t *testing.T) {
 	var validation *apperr.Validation
 	require.ErrorAs(t, err, &validation)
 	assert.Equal(t, "cursor", validation.Field)
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(
+		`{"created_at":%q,"id":%d}`, r2.CreatedAt.UTC().Format(time.RFC3339Nano), r2.ID,
+	)))
+	_, err = svc.Thread(ctx, viewer(alice), "/focus", "asc", legacy, 2)
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "cursor", validation.Field, "旧版无 version/order 的 cursor 必须明确失效")
 
 	focused, err := svc.FocusThread(ctx, viewer(alice), "/focus", deep.ID)
 	require.NoError(t, err)
 	assert.Equal(t, deep.ID, focused.FocusCommentID)
-	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID}, commentViewIDs(focused.Comments))
+	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID, earlySibling.ID, lateSibling.ID}, commentViewIDs(focused.Comments))
 	_, err = svc.FocusThread(ctx, viewer(alice), "/focus", otherComment.ID)
 	assert.ErrorIs(t, err, apperr.ErrNotFound)
 
 	require.NoError(t, st.SoftDeleteComment(ctx, child.ID))
 	focused, err = svc.FocusThread(ctx, viewer(alice), "/focus", child.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID}, commentViewIDs(focused.Comments))
+	assert.Equal(t, []int64{r2.ID, child.ID, deep.ID, earlySibling.ID, lateSibling.ID}, commentViewIDs(focused.Comments))
 	assert.True(t, focused.Comments[1].Deleted)
 
 	require.NoError(t, st.SoftDeleteComment(ctx, deep.ID))
@@ -771,7 +918,8 @@ func TestRecentComments_SafeProjectionLimitsAndCursor(t *testing.T) {
 	require.Len(t, first.Items, 2)
 	require.NotNil(t, first.NextCursor)
 	assert.Equal(t, "/recent-service", first.Items[0].Page.Key)
-	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(user.ID, 10), first.Items[0].Author.AvatarURL)
+	assert.Equal(t, "https://comment.example.com/avatar/"+strconv.FormatInt(user.ID, 10)+"/"+
+		comment.PublicAvatarToken([]byte("avatar-test-key"), user.ID), first.Items[0].Author.AvatarURL)
 	encoded, err := json.Marshal(first.Items[0])
 	require.NoError(t, err)
 	for _, forbidden := range []string{"body_md", "email", "can_edit", "viewer_reactions", "banned"} {

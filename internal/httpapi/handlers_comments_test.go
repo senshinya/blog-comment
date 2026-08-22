@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +31,8 @@ func TestCreateComment(t *testing.T) {
 	assert.Equal(t, map[string]any{}, body["reactions"])
 	assert.Equal(t, []any{}, body["viewer_reactions"])
 	assert.Equal(t, "alice", body["user"].(map[string]any)["login"])
-	assert.Equal(t, e.cfg.PublicURL+"/avatar/"+strconv.FormatInt(int64(body["user"].(map[string]any)["id"].(float64)), 10), body["user"].(map[string]any)["avatar_url"])
+	userID := int64(body["user"].(map[string]any)["id"].(float64))
+	assert.Equal(t, e.comments.PublicAvatarURL(userID), body["user"].(map[string]any)["avatar_url"])
 	_, hasDeleted := body["deleted"]
 	assert.False(t, hasDeleted)
 }
@@ -57,7 +60,7 @@ func TestCreateComment_Errors(t *testing.T) {
 func TestPreviewComment_AuthRenderingAndIndependentRateLimit(t *testing.T) {
 	fixed := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	e := newTestEnv(t, withPreviewLimiter(ratelimit.NewWithClock(1, time.Minute, func() time.Time { return fixed })))
-	_, cookie := e.loginAs(7601, "preview-user")
+	previewUser, cookie := e.loginAs(7601, "preview-user")
 
 	w := e.do(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "**hello**"})
 	require.Equal(t, http.StatusUnauthorized, w.Code)
@@ -72,6 +75,21 @@ func TestPreviewComment_AuthRenderingAndIndependentRateLimit(t *testing.T) {
 	e.comments.Now = func() time.Time { return fixed.Add(time.Hour) }
 	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/preview-independent", "body_md": "published", "subscribe_page": false}, cookie)
 	require.Equal(t, http.StatusCreated, w.Code, "preview limiter must not consume publish quota: %s", w.Body.String())
+
+	w = e.doFrom(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "x"}, "https://evil.example", cookie)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	req := httptest.NewRequest(http.MethodPost, "/api/comments/preview", strings.NewReader(`{"body_md":"x"}`))
+	req.Header.Set("Origin", e.cfg.SiteOrigin)
+	req.Header.Set("Content-Type", "text/plain")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	_, err := e.store.BanUser(context.Background(), previewUser.ID, "preview banned")
+	require.NoError(t, err)
+	w = e.do(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "x"}, cookie)
+	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestPageSubscription_HTTPDesiredStateAndGuards(t *testing.T) {
@@ -98,11 +116,19 @@ func TestPageSubscription_HTTPDesiredStateAndGuards(t *testing.T) {
 	assert.Equal(t, false, decodeJSON[map[string]any](t, w)["subscribed"])
 
 	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{
-		"key": "/new-subscription", "title": "New", "subscribed": true,
+		"key": "/new-subscription", "subscribed": true,
+	}, cookie)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	_, err := e.store.GetPageByKey(context.Background(), "/new-subscription")
+	assert.ErrorIs(t, err, apperr.ErrNotFound, "订阅接口不得创建任意页面")
+
+	w = e.do(http.MethodPut, "/api/pages/subscription", map[string]any{
+		"key": "/subscription-http", "title": "Attacker title", "subscribed": true,
 	}, cookie)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	page, err := e.store.GetPageByKey(context.Background(), "/new-subscription")
+	page, err := e.store.GetPageByKey(context.Background(), "/subscription-http")
 	require.NoError(t, err)
+	assert.Equal(t, "Subscription", page.Title, "订阅接口不得覆写页面标题")
 	subscribed, err := e.store.IsPageSubscribed(context.Background(), user.ID, page.ID)
 	require.NoError(t, err)
 	assert.True(t, subscribed)
