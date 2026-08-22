@@ -185,7 +185,7 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .metric-item[data-tone="danger"] .metric-value { color: var(--danger); }
 .metric-item[data-tone="warning"] .metric-value { color: var(--warning, oklch(53% .1 72)); }
 
-.service-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; border-bottom: 1px solid var(--line); }
+.service-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0 auto; border-bottom: 1px solid var(--line); }
 .service-strip > div { min-width: 0; padding: 14px 12px 15px 0; }
 .service-strip > div + div { padding-left: 12px; border-left: 1px solid var(--line); }
 .service-strip dt { color: var(--muted); font-size: 10px; }

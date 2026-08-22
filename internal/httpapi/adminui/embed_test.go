@@ -412,6 +412,15 @@ func TestAdminUICSSResponsiveAccessibleAndMotionSafe(t *testing.T) {
 	assert.Contains(t, stylesheet, ".button[aria-busy=\"true\"] { cursor: wait;")
 }
 
+func TestAdminOverviewServiceStripSharesCenteredContentGrid(t *testing.T) {
+	body, _, ok := Asset(AssetPath("admin.css"))
+	require.True(t, ok)
+	stylesheet := string(body)
+	rule := regexp.MustCompile(`(?s)\.service-strip\s*\{([^}]*)\}`).FindStringSubmatch(stylesheet)
+	require.Len(t, rule, 2)
+	assert.Regexp(t, `margin:\s*0\s+auto\s*;`, rule[1], "service summary must keep the same centered inline grid as adjacent overview strips")
+}
+
 func TestAdminGlobalFocusIndicatorMeetsNonTextContrast(t *testing.T) {
 	body, _, ok := Asset(AssetPath("admin.css"))
 	require.True(t, ok)
