@@ -1,7 +1,7 @@
 # Public Comment Experience Design
 
 **Date:** 2026-08-22  
-**Status:** Awaiting written-spec review
+**Status:** Approved for implementation
 
 ## 1. Goal
 
