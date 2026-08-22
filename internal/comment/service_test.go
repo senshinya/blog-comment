@@ -114,6 +114,34 @@ func TestNormalizeBody_Boundaries(t *testing.T) {
 	}
 }
 
+func TestPreview_UsesCanonicalPublishRendererWithoutWrites(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	u := mkUser(t, st, 7501)
+	raw := "  **preview**\nsecond  "
+
+	preview, err := svc.Preview(raw)
+	require.NoError(t, err)
+	created, err := svc.Create(ctx, viewer(u), comment.CreateParams{Key: "/preview", BodyMD: raw})
+	require.NoError(t, err)
+	assert.Equal(t, created.BodyHTML, preview)
+
+	var beforeComments, beforeOutbox int
+	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM comments`).Scan(&beforeComments))
+	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM email_outbox`).Scan(&beforeOutbox))
+	_, err = svc.Preview(strings.Repeat("界", comment.MaxBodyChars))
+	require.NoError(t, err)
+	_, err = svc.Preview(strings.Repeat("界", comment.MaxBodyChars+1))
+	var validation *apperr.Validation
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "body_md", validation.Field)
+	var afterComments, afterOutbox int
+	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM comments`).Scan(&afterComments))
+	require.NoError(t, st.QueryRow(ctx, `SELECT count(*) FROM email_outbox`).Scan(&afterOutbox))
+	assert.Equal(t, beforeComments, afterComments)
+	assert.Equal(t, beforeOutbox, afterOutbox)
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestCreate_ParentRules(t *testing.T) {

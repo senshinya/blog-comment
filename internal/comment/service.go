@@ -79,6 +79,19 @@ func NormalizeBody(raw string) (string, error) {
 	return body, nil
 }
 
+// Preview 使用与发布评论完全相同的规范化与渲染规则生成预览，不读写数据库。
+func (s *Service) Preview(raw string) (string, error) {
+	body, err := NormalizeBody(raw)
+	if err != nil {
+		return "", err
+	}
+	html, err := markdown.Render(body)
+	if err != nil {
+		return "", fmt.Errorf("渲染 Markdown: %w", err)
+	}
+	return html, nil
+}
+
 func validateTitle(raw string) (string, error) {
 	title := strings.TrimSpace(raw)
 	if utf8.RuneCountInString(title) > MaxTitleChars {

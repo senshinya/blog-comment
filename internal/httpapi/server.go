@@ -29,6 +29,8 @@ type Deps struct {
 	Version  string
 	// ReactLimiter 为空时用默认的 60 次/分钟；测试可注入固定时钟的限速器。
 	ReactLimiter *ratelimit.Limiter
+	// PreviewLimiter 为空时用默认的 30 次/分钟；与发表评论限速相互独立。
+	PreviewLimiter *ratelimit.Limiter
 }
 
 const (
@@ -98,16 +100,22 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 	if reactLimiter == nil {
 		reactLimiter = ratelimit.New(60, time.Minute)
 	}
+	previewLimiter := d.PreviewLimiter
+	if previewLimiter == nil {
+		previewLimiter = ratelimit.New(30, time.Minute)
+	}
 	h := &handlers{
-		store:        d.Store,
-		comments:     d.Comments,
-		reactLimiter: reactLimiter,
+		store:          d.Store,
+		comments:       d.Comments,
+		reactLimiter:   reactLimiter,
+		previewLimiter: previewLimiter,
 	}
 	api.GET("/me", h.getMe)
 	api.PATCH("/me", RequireLogin(), RequireNotBanned(), h.patchMe)
 	api.GET("/pages/thread", h.getThread)
 	api.GET("/pages/thread/focus", h.getFocusedThread)
 	api.GET("/pages/counts", h.getCounts)
+	api.POST("/comments/preview", RequireLogin(), RequireNotBanned(), h.previewComment)
 	api.POST("/comments", RequireLogin(), RequireNotBanned(), h.createComment)
 	api.PATCH("/comments/:id", RequireLogin(), RequireNotBanned(), h.editComment)
 	api.DELETE("/comments/:id", RequireLogin(), RequireNotBanned(), h.deleteComment)

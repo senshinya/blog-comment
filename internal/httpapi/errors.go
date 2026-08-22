@@ -15,6 +15,7 @@ import (
 type errorDetail struct {
 	Code       string `json:"code"`
 	Message    string `json:"message"`
+	Field      string `json:"field,omitempty"`
 	RetryAfter *int   `json:"retry_after,omitempty"`
 	RequestID  string `json:"request_id,omitempty"`
 }
@@ -31,10 +32,12 @@ func writeError(c *gin.Context, err error) {
 	)
 	status, code, msg := http.StatusInternalServerError, "internal", "服务器内部错误"
 	var retry *int
+	var field string
 
 	switch {
 	case errors.As(err, &v):
-		status, code, msg = http.StatusBadRequest, "validation", v.Error()
+		status, code, msg = http.StatusBadRequest, "validation", v.Msg
+		field = v.Field
 	case errors.As(err, &rl):
 		s := rl.RetryAfterSeconds()
 		retry = &s
@@ -52,7 +55,7 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusConflict, "conflict", apperr.ErrConflict.Error()
 	}
 
-	body := errorBody{Error: errorDetail{Code: code, Message: msg, RetryAfter: retry}}
+	body := errorBody{Error: errorDetail{Code: code, Message: msg, Field: field, RetryAfter: retry}}
 	body.Error.RequestID = requestID(c)
 	if status == http.StatusInternalServerError {
 		slog.Error("请求处理失败", "err", err, "request_id", body.Error.RequestID, "method", c.Request.Method, "path", c.Request.URL.Path)

@@ -14,9 +14,10 @@ import (
 
 // handlers 持有 handler 需要的依赖。
 type handlers struct {
-	store        *store.Store
-	comments     *comment.Service
-	reactLimiter *ratelimit.Limiter
+	store          *store.Store
+	comments       *comment.Service
+	reactLimiter   *ratelimit.Limiter
+	previewLimiter *ratelimit.Limiter
 }
 
 type meUser struct {

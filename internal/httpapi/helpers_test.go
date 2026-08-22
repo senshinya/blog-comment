@@ -57,6 +57,10 @@ func withReactLimiter(l *ratelimit.Limiter) envOption {
 	return func(d *Deps) { d.ReactLimiter = l }
 }
 
+func withPreviewLimiter(l *ratelimit.Limiter) envOption {
+	return func(d *Deps) { d.PreviewLimiter = l }
+}
+
 func withLogger(log *slog.Logger) envOption {
 	return func(d *Deps) { d.Log = log }
 }

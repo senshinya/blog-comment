@@ -75,3 +75,24 @@ func TestErrors_ConflictHidesWrappedDatabaseDetails(t *testing.T) {
 	assert.Equal(t, apperr.ErrConflict.Error(), body.Error.Message)
 	assert.NotContains(t, body.Error.Message, "admin_jobs_one_active_idx")
 }
+
+func TestErrors_ValidationHasMachineReadableField(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/x", nil)
+	writeError(c, apperr.Invalid("body_md", "不能为空"))
+
+	requireBody := decodeJSON[map[string]map[string]any](t, w)["error"]
+	assert.Equal(t, "validation", requireBody["code"])
+	assert.Equal(t, "body_md", requireBody["field"])
+	assert.Equal(t, "不能为空", requireBody["message"])
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/x", nil)
+	writeError(c, apperr.ErrForbidden)
+	nonValidation := decodeJSON[map[string]map[string]any](t, w)["error"]
+	_, hasField := nonValidation["field"]
+	assert.False(t, hasField)
+}

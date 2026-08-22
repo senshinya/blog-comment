@@ -18,6 +18,31 @@ type createCommentRequest struct {
 	BodyMD   string `json:"body_md"`
 }
 
+type previewCommentRequest struct {
+	BodyMD string `json:"body_md"`
+}
+
+// POST /api/comments/preview
+func (h *handlers) previewComment(c *gin.Context) {
+	var req previewCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, apperr.Invalid("body", "JSON 格式错误"))
+		return
+	}
+	viewer := auth.ViewerFrom(c)
+	allowed, retryAfter := h.previewLimiter.Allow(strconv.FormatInt(viewer.User.ID, 10))
+	if !allowed {
+		writeError(c, &apperr.RateLimited{RetryAfter: retryAfter})
+		return
+	}
+	html, err := h.comments.Preview(req.BodyMD)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"body_html": html})
+}
+
 // POST /api/comments
 func (h *handlers) createComment(c *gin.Context) {
 	var req createCommentRequest

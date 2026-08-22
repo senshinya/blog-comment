@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -49,6 +50,26 @@ func TestCreateComment_Errors(t *testing.T) {
 	assert.Equal(t, "rate_limited", errCode(t, w))
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 	assert.NotNil(t, decodeJSON[errorBody](t, w).Error.RetryAfter)
+}
+
+func TestPreviewComment_AuthRenderingAndIndependentRateLimit(t *testing.T) {
+	fixed := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	e := newTestEnv(t, withPreviewLimiter(ratelimit.NewWithClock(1, time.Minute, func() time.Time { return fixed })))
+	_, cookie := e.loginAs(7601, "preview-user")
+
+	w := e.do(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "**hello**"})
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	w = e.do(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "**hello**"}, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "<p><strong>hello</strong></p>\n", decodeJSON[map[string]string](t, w)["body_html"])
+
+	w = e.do(http.MethodPost, "/api/comments/preview", map[string]any{"body_md": "second"}, cookie)
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+
+	e.comments.Now = func() time.Time { return fixed.Add(time.Hour) }
+	w = e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/preview-independent", "body_md": "published"}, cookie)
+	require.Equal(t, http.StatusCreated, w.Code, "preview limiter must not consume publish quota: %s", w.Body.String())
 }
 
 func TestThread_InvalidUTF8Key(t *testing.T) {
