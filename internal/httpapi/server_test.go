@@ -41,25 +41,85 @@ func TestRequestID_Echoed(t *testing.T) {
 func TestCORS_PreflightAndHeaders(t *testing.T) {
 	e := newTestEnv(t)
 
-	req := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
-	req.Header.Set("Origin", e.cfg.SiteOrigin)
-	req.Header.Set("Access-Control-Request-Method", "PATCH")
-	w := httptest.NewRecorder()
-	e.router.ServeHTTP(w, req)
-	assert.Equal(t, 204, w.Code)
-	assert.Equal(t, e.cfg.SiteOrigin, w.Header().Get("Access-Control-Allow-Origin"))
-	assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
-	assert.Contains(t, w.Header().Get("Access-Control-Allow-Methods"), "PATCH")
-	assert.Equal(t, "Content-Type", w.Header().Get("Access-Control-Allow-Headers"))
-	assert.Equal(t, "86400", w.Header().Get("Access-Control-Max-Age"))
-	assert.Equal(t, "Origin", w.Header().Get("Vary"))
+	for _, origin := range e.cfg.SiteOrigins() {
+		req := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", "PATCH")
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		assert.Equal(t, 204, w.Code)
+		assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
+		assert.Equal(t, "X-Request-ID", w.Header().Get("Access-Control-Expose-Headers"))
+		assert.Contains(t, w.Header().Get("Access-Control-Allow-Methods"), "PATCH")
+		assert.Equal(t, "Content-Type, X-Request-ID", w.Header().Get("Access-Control-Allow-Headers"))
+		assert.Equal(t, "86400", w.Header().Get("Access-Control-Max-Age"))
+		assert.Equal(t, "Origin", w.Header().Get("Vary"))
+	}
 
-	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("Origin", "https://evil.example.com")
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "非白名单 Origin 不给 CORS 头")
 	assert.Equal(t, "Origin", w.Header().Get("Vary"), "Vary 无条件带上，避免缓存串味")
+
+	localOrigin := e.cfg.TrustedSiteOrigins[0]
+	for _, path := range []string{"/healthz", "/unsubscribe?token=invalid", "/auth/github/callback"} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Origin", localOrigin)
+		w = httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), path)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/auth/github/login?return_to=http%3A%2F%2Flocalhost%3A3000%2F", nil)
+	req.Header.Set("Origin", localOrigin)
+	w = httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusFound, w.Code)
+	assert.Equal(t, localOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestTrustedSiteOrigin_CanUsePublicAPIAndLogout(t *testing.T) {
+	e := newTestEnv(t)
+	localOrigin := e.cfg.TrustedSiteOrigins[0]
+	_, cookie := e.loginAs(42, "local-user")
+
+	w := e.doFrom(http.MethodPatch, "/api/me", map[string]any{"notify_replies": false}, localOrigin, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, localOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
+
+	w = e.doFrom(http.MethodPost, "/auth/logout", nil, localOrigin, cookie)
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	assert.Equal(t, localOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestTrustedSiteOrigin_CannotAccessAdmin(t *testing.T) {
+	e := newTestEnv(t)
+	localOrigin := e.cfg.TrustedSiteOrigins[0]
+	_, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+
+	w := e.doFrom(http.MethodGet, "/api/admin/overview", nil, localOrigin, ownerCookie)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+
+	w = e.doFrom(http.MethodPost, "/api/admin/audit/query", map[string]any{}, localOrigin, ownerCookie)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+
+	req := httptest.NewRequest(http.MethodOptions, "/api/admin/audit/query", nil)
+	req.Header.Set("Origin", localOrigin)
+	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	w = httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+
+	// 同源 GET 可能不带 Origin，仍由 owner session 正常授权。
+	w = e.doFrom(http.MethodGet, "/api/admin/overview", nil, "", ownerCookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
 func TestCheckOrigin_OnLogout(t *testing.T) {
@@ -107,7 +167,8 @@ func TestAdminOrigin_AcceptsOnlyBothConfiguredExactOrigins(t *testing.T) {
 
 func TestLogout_AcceptsBothConfiguredExactOrigins(t *testing.T) {
 	e := newTestEnv(t)
-	for i, origin := range []string{e.cfg.SiteOrigin, e.cfg.PublicURL} {
+	origins := append([]string{e.cfg.PublicURL}, e.cfg.SiteOrigins()...)
+	for i, origin := range origins {
 		_, cookie := e.loginAs(int64(10+i), fmt.Sprintf("user-%d", i))
 		w := e.doFrom(http.MethodPost, "/auth/logout", nil, origin, cookie)
 		assert.Equal(t, http.StatusNoContent, w.Code, origin)

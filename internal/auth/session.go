@@ -23,12 +23,18 @@ const (
 type Sessions struct {
 	store         *store.Store
 	secure        bool
+	sameSite      http.SameSite
 	ownerGitHubID int64
 	Now           func() time.Time
 }
 
 func NewSessions(st *store.Store, secure bool, ownerGitHubID int64) *Sessions {
-	return &Sessions{store: st, secure: secure, ownerGitHubID: ownerGitHubID, Now: time.Now}
+	return NewSessionsWithSameSite(st, secure, http.SameSiteLaxMode, ownerGitHubID)
+}
+
+// NewSessionsWithSameSite 创建会话服务；跨站嵌入需显式传入 SameSite=None。
+func NewSessionsWithSameSite(st *store.Store, secure bool, sameSite http.SameSite, ownerGitHubID int64) *Sessions {
+	return &Sessions{store: st, secure: secure, sameSite: sameSite, ownerGitHubID: ownerGitHubID, Now: time.Now}
 }
 
 // NewToken 生成 32 字节随机 token 的 base64url 表示。
@@ -77,7 +83,7 @@ func (s *Sessions) setCookie(c *gin.Context, value string, maxAge int) {
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   s.secure,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: s.sameSite,
 	})
 }
 

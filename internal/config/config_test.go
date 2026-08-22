@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -41,6 +42,9 @@ func TestLoad_ValidWithDefaults(t *testing.T) {
 	assert.Equal(t, int64(12345), cfg.OwnerGitHubID)
 	assert.Equal(t, 587, cfg.SMTP.Port)
 	assert.True(t, cfg.CookieSecure)
+	assert.Equal(t, http.SameSiteLaxMode, cfg.CookieSameSite)
+	assert.Empty(t, cfg.TrustedSiteOrigins)
+	assert.Equal(t, []string{"https://blog.example.com"}, cfg.SiteOrigins())
 	assert.Equal(t, "production", cfg.Env)
 	assert.False(t, cfg.Development())
 	assert.Equal(t, ":8080", cfg.ListenAddr)
@@ -48,6 +52,75 @@ func TestLoad_ValidWithDefaults(t *testing.T) {
 	assert.Equal(t, slog.LevelInfo, cfg.LogLevel)
 	assert.Equal(t, []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}, cfg.TrustedProxies)
 	assert.Empty(t, cfg.OwnerEmail)
+}
+
+func TestLoad_TrustedSiteOriginsAreNormalizedAndDeduplicated(t *testing.T) {
+	env := validEnv()
+	env["TRUSTED_SITE_ORIGINS"] = " http://localhost:3000,https://preview.example.com:443,http://localhost:3000,https://blog.example.com "
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://localhost:3000", "https://preview.example.com"}, cfg.TrustedSiteOrigins)
+	assert.Equal(t, []string{"https://blog.example.com", "http://localhost:3000", "https://preview.example.com"}, cfg.SiteOrigins())
+
+	got := cfg.SiteOrigins()
+	got[0] = "mutated"
+	assert.Equal(t, "https://blog.example.com", cfg.SiteOrigins()[0], "调用方不能修改配置内部 slice")
+}
+
+func TestLoad_TrustedSiteOriginsCanonicalizePorts(t *testing.T) {
+	env := validEnv()
+	env["TRUSTED_SITE_ORIGINS"] = "http://localhost:03000,http://legacy.example:080,https://secure.example:0443"
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://localhost:3000", "http://legacy.example", "https://secure.example"}, cfg.TrustedSiteOrigins)
+}
+
+func TestLoad_RejectsInvalidTrustedSiteOrigins(t *testing.T) {
+	for _, value := range []string{
+		",",
+		"https://preview.example.com/",
+		"https://preview.example.com/path",
+		"https://preview.example.com?x=1",
+		"https://preview.example.com#fragment",
+		"https://user@preview.example.com",
+		"https://*.example.com",
+		"https://preview.example.com:",
+		"https://preview.example.com:65536",
+		"file://preview.example.com",
+	} {
+		t.Run(value, func(t *testing.T) {
+			env := validEnv()
+			env["TRUSTED_SITE_ORIGINS"] = value
+			_, err := Load(lookupFrom(env))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "TRUSTED_SITE_ORIGINS")
+		})
+	}
+}
+
+func TestLoad_CookieSameSite(t *testing.T) {
+	env := validEnv()
+	env["COOKIE_SAME_SITE"] = "none"
+	cfg, err := Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, http.SameSiteNoneMode, cfg.CookieSameSite)
+
+	env["COOKIE_SAME_SITE"] = "strict"
+	cfg, err = Load(lookupFrom(env))
+	require.NoError(t, err)
+	assert.Equal(t, http.SameSiteStrictMode, cfg.CookieSameSite)
+
+	env["COOKIE_SAME_SITE"] = "none"
+	env["COOKIE_SECURE"] = "false"
+	_, err = Load(lookupFrom(env))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "COOKIE_SAME_SITE=none")
+
+	env["COOKIE_SAME_SITE"] = "invalid"
+	env["COOKIE_SECURE"] = "true"
+	_, err = Load(lookupFrom(env))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "COOKIE_SAME_SITE")
 }
 
 func TestLoad_GitHubTokenIsOptionalAndPreservesRawBytes(t *testing.T) {

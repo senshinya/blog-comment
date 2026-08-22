@@ -86,6 +86,22 @@ func TestSessions_IssueAndResolve(t *testing.T) {
 	assert.JSONEq(t, `{"user":null}`, w.Body.String())
 }
 
+func TestSessions_IssueSupportsCrossSiteCookie(t *testing.T) {
+	st := storetest.Open(t)
+	sessions := auth.NewSessionsWithSameSite(st, true, http.SameSiteNoneMode, 999)
+	r := newEngine(t, sessions)
+	u := mkUser(t, st, 1, "cross-site")
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/login/"+strconv.FormatInt(u.ID, 10), nil))
+	require.Equal(t, http.StatusNoContent, w.Code)
+	ck := cookieNamed(w, auth.CookieName)
+	require.NotNil(t, ck)
+	assert.True(t, ck.HttpOnly)
+	assert.True(t, ck.Secure)
+	assert.Equal(t, http.SameSiteNoneMode, ck.SameSite)
+}
+
 func TestSessions_OwnerDetection(t *testing.T) {
 	st := storetest.Open(t)
 	sessions := auth.NewSessions(st, false, 42)

@@ -47,6 +47,9 @@ func NewRouter(d Deps) *gin.Engine {
 	} else {
 		gin.SetMode(gin.ReleaseMode)
 	}
+	siteOrigins := d.Cfg.SiteOrigins()
+	adminOrigins := []string{d.Cfg.PublicURL, d.Cfg.SiteOrigin}
+	logoutOrigins := append([]string{d.Cfg.PublicURL}, siteOrigins...)
 	r := gin.New()
 	if err := r.SetTrustedProxies(d.Cfg.TrustedProxies); err != nil {
 		d.Log.Error("TRUSTED_PROXIES 解析失败", "err", err)
@@ -56,7 +59,7 @@ func NewRouter(d Deps) *gin.Engine {
 		RequestID(),
 		Logger(d.Log),
 		SecurityHeaders(),
-		CORS(d.Cfg.SiteOrigin),
+		SiteCORS(d.Cfg.SiteOrigin, d.Cfg.TrustedSiteOrigins, adminOrigins),
 		MaxBody(maxBodyBytes),
 	)
 	// 指纹资源可公开长期缓存，必须在 session middleware 前注册，避免缓存 Set-Cookie。
@@ -73,14 +76,14 @@ func NewRouter(d Deps) *gin.Engine {
 	r.GET("/auth/github/login", d.GitHub.Login)
 	r.GET("/auth/github/callback", d.GitHub.Callback)
 	// /auth/github/* 不加 Timeout：GitHub 往返自带 10s 客户端超时；/healthz 自己有 2s。
-	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigins(d.Cfg.PublicURL, d.Cfg.SiteOrigin), d.Sessions.LogoutHandler)
+	r.POST("/auth/logout", Timeout(requestTimeout), CheckOrigins(logoutOrigins...), d.Sessions.LogoutHandler)
 
 	registerAdminPages(r, d)
 
 	api := r.Group("/api", Timeout(requestTimeout), NoStore())
-	publicAPI := api.Group("", CheckOrigin(d.Cfg.SiteOrigin))
+	publicAPI := api.Group("", CheckOrigins(siteOrigins...))
 	registerAPI(publicAPI, d)
-	adminAPI := api.Group("/admin", CheckOrigins(d.Cfg.PublicURL, d.Cfg.SiteOrigin), RequireOwner())
+	adminAPI := api.Group("/admin", CheckBrowserOrigins(adminOrigins...), CheckOrigins(adminOrigins...), RequireOwner())
 	registerAdminAPI(adminAPI, d)
 
 	if d.Cfg.Development() {

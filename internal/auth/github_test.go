@@ -109,6 +109,7 @@ func newOAuthEnvWithOptions(t *testing.T, opts fakeGitHubOptions) *oauthEnv {
 		ClientID: "cid", ClientSecret: "csec",
 		BaseURL: gh.URL, APIBaseURL: gh.URL,
 		PublicURL: "https://comment.example.com", SiteOrigin: "https://blog.example.com",
+		SiteOrigins:   []string{"https://blog.example.com", "http://localhost:3000"},
 		Secret:        []byte(strings.Repeat("k", 32)),
 		OwnerGitHubID: 4242, Logger: logger,
 	}, st, sessions)
@@ -131,6 +132,7 @@ func (e *oauthEnv) startLogin(t *testing.T, returnTo string) (url.Values, *http.
 	ck := cookieNamed(w, "oauth_state")
 	require.NotNil(t, ck)
 	assert.True(t, ck.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, ck.SameSite)
 	return loc.Query(), ck
 }
 
@@ -334,6 +336,44 @@ func TestGitHub_ReturnToOutsideSiteFallsBack(t *testing.T) {
 	w := e.callback(t, "good-code", q.Get("state"), ck)
 	require.Equal(t, http.StatusSeeOther, w.Code)
 	assert.Equal(t, "https://blog.example.com/", w.Header().Get("Location"))
+}
+
+func TestGitHub_ReturnToAcceptsAdditionalTrustedSiteOrigin(t *testing.T) {
+	e := newOAuthEnv(t)
+	q, ck := e.startLogin(t, "http://localhost:3000/post?id=1#comments")
+	w := e.callback(t, "good-code", q.Get("state"), ck)
+	require.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, "http://localhost:3000/post?id=1#comments", w.Header().Get("Location"))
+
+	q, ck = e.startLogin(t, "https://blog.example.com:443/default-port")
+	w = e.callback(t, "good-code", q.Get("state"), ck)
+	require.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, "https://blog.example.com:443/default-port", w.Header().Get("Location"))
+
+	q, ck = e.startLogin(t, "http://localhost:03000/leading-zero-port")
+	w = e.callback(t, "good-code", q.Get("state"), ck)
+	require.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, "http://localhost:03000/leading-zero-port", w.Header().Get("Location"))
+}
+
+func TestGitHub_ReturnToRejectsOriginConfusion(t *testing.T) {
+	for _, returnTo := range []string{
+		"http://localhost:3001/post",
+		"http://localhost:3000.evil.test/post",
+		"http://user@localhost:3000/post",
+		"//localhost:3000/post",
+		"http://localhost:3000\\@evil.test/post",
+		"http://localhost:/post",
+		"http://localhost:65536/post",
+	} {
+		t.Run(returnTo, func(t *testing.T) {
+			e := newOAuthEnv(t)
+			q, ck := e.startLogin(t, returnTo)
+			w := e.callback(t, "good-code", q.Get("state"), ck)
+			require.Equal(t, http.StatusSeeOther, w.Code)
+			assert.Equal(t, "https://blog.example.com/", w.Header().Get("Location"))
+		})
+	}
 }
 
 func TestGitHub_StateMismatch(t *testing.T) {

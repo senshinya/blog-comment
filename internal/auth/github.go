@@ -36,6 +36,7 @@ type GitHubConfig struct {
 	APIBaseURL    string // 默认 https://api.github.com
 	PublicURL     string
 	SiteOrigin    string
+	SiteOrigins   []string
 	OwnerGitHubID int64
 	Secret        []byte
 	CookieSecure  bool
@@ -47,6 +48,7 @@ type GitHub struct {
 	apiBase       string
 	publicURL     string
 	siteOrigin    string
+	siteOrigins   map[string]struct{}
 	ownerGitHubID int64
 	secret        []byte
 	secure        bool
@@ -63,6 +65,12 @@ func NewGitHub(cfg GitHubConfig, st *store.Store, sessions *Sessions) *GitHub {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	allowedSiteOrigins := make(map[string]struct{}, 1+len(cfg.SiteOrigins))
+	for _, origin := range append([]string{cfg.SiteOrigin}, cfg.SiteOrigins...) {
+		if origin != "" {
+			allowedSiteOrigins[origin] = struct{}{}
+		}
+	}
 	return &GitHub{
 		oauth: &oauth2.Config{
 			ClientID:     cfg.ClientID,
@@ -77,6 +85,7 @@ func NewGitHub(cfg GitHubConfig, st *store.Store, sessions *Sessions) *GitHub {
 		apiBase:       cfg.APIBaseURL,
 		publicURL:     cfg.PublicURL,
 		siteOrigin:    cfg.SiteOrigin,
+		siteOrigins:   allowedSiteOrigins,
 		ownerGitHubID: cfg.OwnerGitHubID,
 		secret:        cfg.Secret,
 		secure:        cfg.CookieSecure,
@@ -89,9 +98,42 @@ func NewGitHub(cfg GitHubConfig, st *store.Store, sessions *Sessions) *GitHub {
 	}
 }
 
-// safeReturnTo 只接受博客站内地址，否则回落到站点首页。
+// safeReturnTo 只接受明确配置的普通站点 Origin，否则回落到主站首页。
 func (g *GitHub) safeReturnTo(raw string) string {
-	if raw == g.siteOrigin || strings.HasPrefix(raw, g.siteOrigin+"/") {
+	if raw == "" || strings.ContainsAny(raw, "\\\r\n\t") {
+		return g.siteOrigin + "/"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return g.siteOrigin + "/"
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return g.siteOrigin + "/"
+	}
+	port := u.Port()
+	if strings.HasSuffix(u.Host, ":") {
+		return g.siteOrigin + "/"
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return g.siteOrigin + "/"
+		}
+		port = strconv.Itoa(n)
+	}
+	host := strings.ToLower(u.Host)
+	if rawPort := u.Port(); rawPort != "" {
+		host = strings.TrimSuffix(host, ":"+rawPort)
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			port = ""
+		}
+		if port != "" {
+			host += ":" + port
+		}
+	}
+	origin := scheme + "://" + host
+	if _, ok := g.siteOrigins[origin]; ok {
 		return raw
 	}
 	return g.siteOrigin + "/"

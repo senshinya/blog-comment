@@ -49,11 +49,13 @@ docker compose --profile app up -d --build
 | `GITHUB_BASE_URL` | 否，默认 `https://github.com` | 测试时可指向伪造服务 |
 | `GITHUB_API_BASE_URL` | 否，默认 `https://api.github.com` | 测试时可指向伪造服务 |
 | `SITE_ORIGIN` | 服务必填；导入可选 | 博客站点 origin（`http(s)://host`，不能带路径/query/fragment）；用于 CORS 白名单、`return_to` 校验，导入时还可用于抓取页面 `og:title` |
+| `TRUSTED_SITE_ORIGINS` | 否，默认空 | 额外允许调用普通评论 API 和作为 OAuth `return_to` 的精确 Origin，逗号分隔；不授予站长 API 权限。例如 `http://localhost:3000` |
 | `PUBLIC_URL` | 是 | 本服务对外可访问的 origin；用于 OAuth 回调地址 |
 | `OWNER_GITHUB_ID` | 是 | 博主的 GitHub 数字 ID（正整数，`curl https://api.github.com/users/<login>` 返回的 `id`） |
 | `OWNER_EMAIL` | 否，默认空 | 博主通知收件地址；未设置时启动日志会 warn「博主通知已关闭」 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | 是 | SMTP 连接与发件人配置；用户名非空时自动协商 AUTH |
 | `COOKIE_SECURE` | 否，默认 `true` | 本地 http 开发需设为 `false` |
+| `COOKIE_SAME_SITE` | 否，默认 `lax` | `lax`/`strict`/`none`；跨站前端调用需设 `none`，此时强制要求 `COOKIE_SECURE=true` |
 | `ENV` | 否，默认 `production` | `production` 或 `development`；`development` 会额外挂载 `/dev` 手工验收页 |
 | `LISTEN_ADDR` | 否，默认 `:8080` | HTTP 监听地址 |
 | `AUTO_MIGRATE` | 否，默认 `true` | 启动时是否自动执行 migration |
@@ -76,7 +78,17 @@ docker compose --profile app up -d --build
 - Authorization callback URL：必须配置本服务使用的 `${PUBLIC_URL}/auth/github/callback`。评论登录和控制面板共用这一个 callback。
 - 把 GitHub 生成的 Client ID 和 Client Secret 通过 `GITHUB_CLIENT_ID` 与 `GITHUB_CLIENT_SECRET` 注入运行环境，不写入镜像、配置仓库或文档。
 
-`PUBLIC_URL` 是评论服务及 `/admin` 的浏览器对外 origin，也用于 OAuth callback 和控制面板请求的 Origin 校验。`SITE_ORIGIN` 是嵌入评论的博客 origin，用于博客 API、`return_to` 与可选的导入页面标题抓取。两者可以相同，也可以分开；都必须是不含 path、query 或 fragment 的精确 `http(s)://host` origin。管理端 POST/写操作只接受这两个已配置 Origin 之一的 JSON 请求，不接受通配或缺失 Origin。
+`PUBLIC_URL` 是评论服务及 `/admin` 的浏览器对外 origin，也用于 OAuth callback 和控制面板请求的 Origin 校验。`SITE_ORIGIN` 是嵌入评论的主博客 origin，用于博客 API、`return_to` 与可选的导入页面标题抓取。两者可以相同，也可以分开；都必须是不含 path、query 或 fragment 的精确 `http(s)://host` origin。管理端 API 只接受 `PUBLIC_URL` 与主 `SITE_ORIGIN`，不继承额外可信 Origin。
+
+需要让 `http://localhost:3000` 的前端连接线上普通评论、reaction 和 GitHub 登录接口时，在线上服务增加：
+
+```env
+TRUSTED_SITE_ORIGINS=http://localhost:3000
+COOKIE_SAME_SITE=none
+COOKIE_SECURE=true
+```
+
+前端请求必须设置 `credentials: "include"`。服务会对主站和额外 Origin 做精确 CORS/Origin 匹配，不接受通配符；OAuth callback 仍使用线上 `${PUBLIC_URL}/auth/github/callback`，完成后可返回 localhost。额外 Origin 不能读取或写入 `/api/admin/*`。这等于授权本机 3000 端口上的代码使用线上普通用户登录态，只应在可信开发机上启用。
 
 ### 管理数据与隐私边界
 

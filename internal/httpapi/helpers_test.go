@@ -38,13 +38,15 @@ type testEnv struct {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		SiteOrigin:       "https://blog.example.com",
-		PublicURL:        "https://comment.example.com",
-		OwnerGitHubID:    1000,
-		SessionSecret:    []byte(strings.Repeat("s", 32)),
-		Env:              "production",
-		GitHubBaseURL:    "http://github.invalid",
-		GitHubAPIBaseURL: "http://api.github.invalid",
+		SiteOrigin:         "https://blog.example.com",
+		TrustedSiteOrigins: []string{"http://localhost:3000"},
+		PublicURL:          "https://comment.example.com",
+		OwnerGitHubID:      1000,
+		SessionSecret:      []byte(strings.Repeat("s", 32)),
+		CookieSameSite:     http.SameSiteLaxMode,
+		Env:                "production",
+		GitHubBaseURL:      "http://github.invalid",
+		GitHubAPIBaseURL:   "http://api.github.invalid",
 	}
 }
 
@@ -70,11 +72,11 @@ func newTestEnv(t *testing.T, opts ...envOption) *testEnv {
 	t.Helper()
 	st := storetest.Open(t)
 	cfg := testConfig()
-	sessions := auth.NewSessions(st, false, cfg.OwnerGitHubID)
+	sessions := auth.NewSessionsWithSameSite(st, false, cfg.CookieSameSite, cfg.OwnerGitHubID)
 	gh := auth.NewGitHub(auth.GitHubConfig{
 		ClientID: "id", ClientSecret: "secret",
 		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
-		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, Secret: cfg.SessionSecret,
+		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, SiteOrigins: cfg.SiteOrigins(), Secret: cfg.SessionSecret,
 	}, st, sessions)
 	svc := comment.NewService(st, comment.NopNotifier{}, cfg.OwnerGitHubID)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

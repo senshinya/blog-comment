@@ -34,7 +34,8 @@ func githubConfig(cfg *config.Config, log *slog.Logger) auth.GitHubConfig {
 		ClientID: cfg.GitHubClientID, ClientSecret: cfg.GitHubClientSecret,
 		BaseURL: cfg.GitHubBaseURL, APIBaseURL: cfg.GitHubAPIBaseURL,
 		PublicURL: cfg.PublicURL, SiteOrigin: cfg.SiteOrigin, OwnerGitHubID: cfg.OwnerGitHubID,
-		Secret: cfg.SessionSecret, CookieSecure: cfg.CookieSecure, Logger: log,
+		SiteOrigins: cfg.SiteOrigins(),
+		Secret:      cfg.SessionSecret, CookieSecure: cfg.CookieSecure, Logger: log,
 	}
 }
 
@@ -65,7 +66,7 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		}
 	}
 
-	sessions := auth.NewSessions(st, cfg.CookieSecure, cfg.OwnerGitHubID)
+	sessions := auth.NewSessionsWithSameSite(st, cfg.CookieSecure, cfg.CookieSameSite, cfg.OwnerGitHubID)
 	gh := auth.NewGitHub(githubConfig(cfg, log), st, sessions)
 	notifier, worker := buildNotify(cfg, st, log)
 	svc := comment.NewService(st, notifier, cfg.OwnerGitHubID)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -92,19 +93,43 @@ func SecurityHeaders() gin.HandlerFunc {
 	}
 }
 
-// CORS 只放行 siteOrigin 并允许携带 cookie；其他 Origin 不加任何 CORS 头。
+// CORS 只放行明确列出的 Origin 并允许携带 cookie；其他 Origin 不加任何 CORS 头。
 // 预检请求在此直接返回 204。
-func CORS(siteOrigin string) gin.HandlerFunc {
+func CORS(origins ...string) gin.HandlerFunc {
+	allowed := originSet(origins)
+	return corsWithOrigins(func(string) map[string]struct{} { return allowed })
+}
+
+// SiteCORS 仅对普通 API、评论登录和退出开放额外 Origin；其他路径保持主站单 Origin。
+func SiteCORS(siteOrigin string, extraSiteOrigins, adminOrigins []string) gin.HandlerFunc {
+	primaryAllowed := originSet([]string{siteOrigin})
+	siteAllowed := originSet(append([]string{siteOrigin}, extraSiteOrigins...))
+	adminAllowed := originSet(adminOrigins)
+	return corsWithOrigins(func(path string) map[string]struct{} {
+		if isAdminPath(path) {
+			return adminAllowed
+		}
+		if isExtraSiteCORSPath(path) {
+			return siteAllowed
+		}
+		return primaryAllowed
+	})
+}
+
+func corsWithOrigins(allowedForPath func(string) map[string]struct{}) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
 		// 无条件带上：响应随 Origin 变化，缓存不能跨 Origin 复用。
 		h.Add("Vary", "Origin")
-		if origin := c.GetHeader("Origin"); origin == siteOrigin {
-			h.Set("Access-Control-Allow-Origin", siteOrigin)
+		origin := c.GetHeader("Origin")
+		_, allowed := allowedForPath(c.Request.URL.Path)[origin]
+		if origin != "" && allowed {
+			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
+			h.Set("Access-Control-Expose-Headers", "X-Request-ID")
 			if c.Request.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
-				h.Set("Access-Control-Allow-Headers", "Content-Type")
+				h.Set("Access-Control-Allow-Headers", "Content-Type, X-Request-ID")
 				h.Set("Access-Control-Max-Age", "86400")
 				c.AbortWithStatus(http.StatusNoContent)
 				return
@@ -117,14 +142,29 @@ func CORS(siteOrigin string) gin.HandlerFunc {
 	}
 }
 
-// CheckOrigins 要求非安全方法来自明确配置的精确 Origin；带 body 的请求必须使用 JSON。
-func CheckOrigins(origins ...string) gin.HandlerFunc {
+func originSet(origins []string) map[string]struct{} {
 	allowed := make(map[string]struct{}, len(origins))
 	for _, origin := range origins {
 		if origin != "" {
 			allowed[origin] = struct{}{}
 		}
 	}
+	return allowed
+}
+
+func isAdminPath(path string) bool {
+	return path == "/admin" || strings.HasPrefix(path, "/admin/") ||
+		path == "/api/admin" || strings.HasPrefix(path, "/api/admin/")
+}
+
+func isExtraSiteCORSPath(path string) bool {
+	return path == "/api" || (strings.HasPrefix(path, "/api/") && !isAdminPath(path)) ||
+		path == "/auth/github/login" || path == "/auth/logout"
+}
+
+// CheckOrigins 要求非安全方法来自明确配置的精确 Origin；带 body 的请求必须使用 JSON。
+func CheckOrigins(origins ...string) gin.HandlerFunc {
+	allowed := originSet(origins)
 	return func(c *gin.Context) {
 		switch c.Request.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -138,6 +178,21 @@ func CheckOrigins(origins ...string) gin.HandlerFunc {
 		if c.Request.ContentLength != 0 && c.ContentType() != "application/json" {
 			writeError(c, apperr.ErrForbidden)
 			return
+		}
+		c.Next()
+	}
+}
+
+// CheckBrowserOrigins 拒绝浏览器从非允许 Origin 读取安全方法；无 Origin 的同源请求保持兼容。
+func CheckBrowserOrigins(origins ...string) gin.HandlerFunc {
+	allowed := originSet(origins)
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if _, ok := allowed[origin]; !ok {
+				writeError(c, apperr.ErrForbidden)
+				return
+			}
 		}
 		c.Next()
 	}

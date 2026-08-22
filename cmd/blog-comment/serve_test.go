@@ -35,12 +35,14 @@ func TestGitHubConfigUsesPublicOwnerContract(t *testing.T) {
 		GitHubClientID: "client", GitHubClientSecret: "secret",
 		GitHubBaseURL: "https://github.example.com", GitHubAPIBaseURL: "https://api.github.example.com",
 		PublicURL: "https://comments.example.com", SiteOrigin: "https://blog.example.com",
-		SessionSecret: []byte("0123456789abcdef0123456789abcdef"), CookieSecure: true,
+		TrustedSiteOrigins: []string{"http://localhost:3000"},
+		SessionSecret:      []byte("0123456789abcdef0123456789abcdef"), CookieSecure: true,
 		OwnerGitHubID: 987654,
 	}
 
 	got := githubConfig(cfg, log)
 	assert.Equal(t, cfg.PublicURL, got.PublicURL)
+	assert.Equal(t, cfg.SiteOrigins(), got.SiteOrigins)
 	assert.Equal(t, cfg.OwnerGitHubID, got.OwnerGitHubID)
 	assert.Same(t, log, got.Logger)
 }

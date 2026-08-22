@@ -7,6 +7,7 @@
 
 - `https://comments.example.com`：服务的 `PUBLIC_URL`
 - `https://blog.example.com`：博客的 `SITE_ORIGIN`
+- `http://localhost:3000`：可选的额外 `TRUSTED_SITE_ORIGINS`
 
 ## 通用约定
 
@@ -27,13 +28,25 @@ fetch("https://comments.example.com/api/me", {
 所有 `/api/*` 响应都带 `Cache-Control: no-store`。非安全方法（`POST`、`PUT`、
 `PATCH`、`DELETE`）还必须满足：
 
-- 普通 API 的 `Origin` 必须精确等于 `SITE_ORIGIN`。
+- 普通 API 的 `Origin` 必须精确等于 `SITE_ORIGIN` 或 `TRUSTED_SITE_ORIGINS` 中的一项。
 - `/api/admin/*` 的 `Origin` 必须精确等于 `PUBLIC_URL` 或 `SITE_ORIGIN`。
 - 有请求体时，`Content-Type` 必须是 `application/json`。
 - 请求体上限为 64 KiB。
 
-服务只为精确匹配 `SITE_ORIGIN` 的请求返回 CORS 凭据响应头。站长控制面板通常与
-服务同源，因此不依赖跨源 CORS。
+服务只为精确匹配的普通站点 Origin 返回 CORS 凭据响应头，不使用通配符。额外可信
+Origin 仅适用于普通评论 API、reaction、评论登录与退出；即使携带站长 Cookie，也不能
+调用或读取 `/api/admin/*`。站长控制面板通常与服务同源，因此不依赖跨源 CORS。
+
+localhost 跨站连接线上接口时，服务端需要配置：
+
+```env
+TRUSTED_SITE_ORIGINS=http://localhost:3000
+COOKIE_SAME_SITE=none
+COOKIE_SECURE=true
+```
+
+`SameSite=None` 让浏览器在 `credentials: "include"` 请求中携带线上 session Cookie；
+服务仍以精确 Origin 校验写请求。未设置这些变量时保持原有 Lax Cookie 和单主站行为。
 
 ### 数据格式
 
@@ -153,7 +166,7 @@ fetch("https://comments.example.com/api/me", {
 
 | 参数 | 必需 | 说明 |
 |---|---|---|
-| `return_to` | 否 | 登录后返回地址；只接受 `SITE_ORIGIN` 本身或其站内路径，其他值回落到站点首页 |
+| `return_to` | 否 | 登录后返回地址；只接受 `SITE_ORIGIN` 或 `TRUSTED_SITE_ORIGINS` 中任一 Origin 的站内地址，其他值回落到主站首页 |
 
 该入口按客户端 IP 限制为每分钟 10 次。服务设置 10 分钟有效的 HttpOnly OAuth
 state Cookie，并以 302 跳转到 GitHub。
