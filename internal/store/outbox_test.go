@@ -53,6 +53,33 @@ func TestOutbox_EnqueueDedupAndGet(t *testing.T) {
 	assert.ErrorIs(t, err, apperr.ErrNotFound)
 }
 
+func TestOutbox_RecipientProjectionRoundTrip(t *testing.T) {
+	s := storetest.Open(t)
+	ctx := context.Background()
+	recipient := mkUser(t, s, 9001)
+	author := mkUser(t, s, 9002)
+	pg := mkPage(t, s, "/recipient-projection")
+	c, err := s.InsertComment(ctx, store.InsertCommentParams{
+		PageID: pg.ID, UserID: author.ID, BodyMD: "x", BodyHTML: "x",
+	})
+	require.NoError(t, err)
+	now := time.Now().Truncate(time.Microsecond)
+
+	ok, err := s.EnqueueEmail(ctx, store.EnqueueEmailParams{
+		ToEmail: "recipient@example.com", Subject: "主题", BodyText: "文本", BodyHTML: "<p>html</p>",
+		Kind: "page_subscription", CommentID: &c.ID, RecipientUserID: &recipient.ID,
+		SubscriptionPageID: &pg.ID, NextAttemptAt: now,
+	})
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	rows, err := s.ListOutboxByComment(ctx, c.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, &recipient.ID, rows[0].RecipientUserID)
+	assert.Equal(t, &pg.ID, rows[0].SubscriptionPageID)
+}
+
 func TestOutbox_ClaimAndMark(t *testing.T) {
 	s := storetest.Open(t)
 	ctx := context.Background()

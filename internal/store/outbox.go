@@ -12,24 +12,27 @@ import (
 
 // OutboxEmail 是 email_outbox 的一行。
 type OutboxEmail struct {
-	ID            int64
-	ToEmail       string
-	Subject       string
-	BodyText      string
-	BodyHTML      string
-	Kind          string
-	CommentID     *int64
-	Status        string
-	Attempts      int
-	NextAttemptAt time.Time
-	LastError     *string
-	Headers       map[string]string
-	CreatedAt     time.Time
-	SentAt        *time.Time
+	ID                 int64
+	ToEmail            string
+	Subject            string
+	BodyText           string
+	BodyHTML           string
+	Kind               string
+	CommentID          *int64
+	RecipientUserID    *int64
+	SubscriptionPageID *int64
+	Status             string
+	Attempts           int
+	NextAttemptAt      time.Time
+	LastError          *string
+	Headers            map[string]string
+	CreatedAt          time.Time
+	SentAt             *time.Time
 }
 
 var outboxColumns = []string{
-	"id", "to_email", "subject", "body_text", "body_html", "kind", "comment_id", "status",
+	"id", "to_email", "subject", "body_text", "body_html", "kind", "comment_id",
+	"recipient_user_id", "subscription_page_id", "status",
 	"attempts", "next_attempt_at", "last_error", "headers", "created_at", "sent_at",
 }
 
@@ -37,20 +40,23 @@ func outboxCols(alias string) string { return prefixCols(alias, outboxColumns) }
 
 func (e *OutboxEmail) scanDests() []any {
 	return []any{
-		&e.ID, &e.ToEmail, &e.Subject, &e.BodyText, &e.BodyHTML, &e.Kind, &e.CommentID, &e.Status,
+		&e.ID, &e.ToEmail, &e.Subject, &e.BodyText, &e.BodyHTML, &e.Kind, &e.CommentID,
+		&e.RecipientUserID, &e.SubscriptionPageID, &e.Status,
 		&e.Attempts, &e.NextAttemptAt, &e.LastError, &e.Headers, &e.CreatedAt, &e.SentAt,
 	}
 }
 
 type EnqueueEmailParams struct {
-	ToEmail       string
-	Subject       string
-	BodyText      string
-	BodyHTML      string
-	Kind          string
-	CommentID     *int64
-	Headers       map[string]string
-	NextAttemptAt time.Time
+	ToEmail            string
+	Subject            string
+	BodyText           string
+	BodyHTML           string
+	Kind               string
+	CommentID          *int64
+	RecipientUserID    *int64
+	SubscriptionPageID *int64
+	Headers            map[string]string
+	NextAttemptAt      time.Time
 }
 
 // EnqueueEmail 写入一封待发邮件；命中唯一约束 (comment_id, kind, to_email) 时返回 false。
@@ -59,10 +65,14 @@ func (s *Store) EnqueueEmail(ctx context.Context, p EnqueueEmailParams) (bool, e
 		p.Headers = map[string]string{}
 	}
 	tag, err := s.db.Exec(ctx, `
-		INSERT INTO email_outbox (to_email, subject, body_text, body_html, kind, comment_id, headers, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO email_outbox (
+			to_email, subject, body_text, body_html, kind, comment_id,
+			recipient_user_id, subscription_page_id, headers, next_attempt_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (comment_id, kind, to_email) DO NOTHING`,
-		p.ToEmail, p.Subject, p.BodyText, p.BodyHTML, p.Kind, p.CommentID, p.Headers, p.NextAttemptAt)
+		p.ToEmail, p.Subject, p.BodyText, p.BodyHTML, p.Kind, p.CommentID,
+		p.RecipientUserID, p.SubscriptionPageID, p.Headers, p.NextAttemptAt)
 	if err != nil {
 		return false, err
 	}
