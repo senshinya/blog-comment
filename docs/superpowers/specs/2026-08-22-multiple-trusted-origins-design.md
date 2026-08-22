@@ -45,6 +45,8 @@ OAuth callback 继续固定为 `${PUBLIC_URL}/auth/github/callback`。OAuth stat
 
 这项额外保护是必要的：启用 `SameSite=None` 后 localhost 会携带 owner session；仅放宽全局 CORS 而不收紧管理 GET 会让 localhost 读取管理数据。
 
+同理，额外 Origin 进入普通 API 时必须把请求级 `Viewer.IsOwner` 降级为 `false`，但不修改服务端 session。否则站长 session 仍可通过普通 `DELETE /api/comments/:id` 的 owner 分支删除任意评论。主 `SITE_ORIGIN` 上的站长能力保持不变。
+
 ## 代码边界
 
 - `internal/config`：解析、规范化和验证额外 Origin 与 SameSite 配置。

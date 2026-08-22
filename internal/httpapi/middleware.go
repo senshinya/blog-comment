@@ -158,8 +158,15 @@ func isAdminPath(path string) bool {
 }
 
 func isExtraSiteCORSPath(path string) bool {
-	return path == "/api" || (strings.HasPrefix(path, "/api/") && !isAdminPath(path)) ||
-		path == "/auth/github/login" || path == "/auth/logout"
+	switch path {
+	case "/api/me", "/api/pages/thread", "/api/pages/counts", "/api/comments", "/api/reactions",
+		"/auth/github/login", "/auth/logout":
+		return true
+	}
+	if id := strings.TrimPrefix(path, "/api/comments/"); id != path && id != "" && !strings.Contains(id, "/") {
+		return true
+	}
+	return false
 }
 
 // CheckOrigins 要求非安全方法来自明确配置的精确 Origin；带 body 的请求必须使用 JSON。
@@ -192,6 +199,23 @@ func CheckBrowserOrigins(origins ...string) gin.HandlerFunc {
 			if _, ok := allowed[origin]; !ok {
 				writeError(c, apperr.ErrForbidden)
 				return
+			}
+		}
+		c.Next()
+	}
+}
+
+// DowngradeOwnerOrigins 让额外站点 Origin 只获得普通用户能力，不改变服务端 session。
+// 这样即使 owner session 使用 SameSite=None，普通 API 也不能触发站长专属分支。
+func DowngradeOwnerOrigins(origins ...string) gin.HandlerFunc {
+	downgraded := originSet(origins)
+	return func(c *gin.Context) {
+		if _, ok := downgraded[c.GetHeader("Origin")]; ok {
+			viewer := auth.ViewerFrom(c)
+			if viewer.IsOwner {
+				copy := *viewer
+				copy.IsOwner = false
+				auth.SetViewer(c, &copy)
 			}
 		}
 		c.Next()

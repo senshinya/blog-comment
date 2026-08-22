@@ -88,7 +88,7 @@ COOKIE_SAME_SITE=none
 COOKIE_SECURE=true
 ```
 
-前端请求必须设置 `credentials: "include"`。服务会对主站和额外 Origin 做精确 CORS/Origin 匹配，不接受通配符；OAuth callback 仍使用线上 `${PUBLIC_URL}/auth/github/callback`，完成后可返回 localhost。额外 Origin 不能读取或写入 `/api/admin/*`。这等于授权本机 3000 端口上的代码使用线上普通用户登录态，只应在可信开发机上启用。
+前端请求必须设置 `credentials: "include"`。服务会对主站和额外 Origin 做精确 CORS/Origin 匹配，不接受通配符；OAuth callback 仍使用线上 `${PUBLIC_URL}/auth/github/callback`，完成后可返回 localhost。额外 Origin 不能读取或写入 `/api/admin/*`；即使当前 GitHub 账号是站长，普通 API 也会把该请求降级为普通用户权限，不能借 `/api/comments/:id` 删除他人评论。这等于授权本机 3000 端口上的代码使用线上普通用户登录态，只应在可信开发机上启用。
 
 ### 管理数据与隐私边界
 

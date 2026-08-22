@@ -35,7 +35,8 @@ fetch("https://comments.example.com/api/me", {
 
 服务只为精确匹配的普通站点 Origin 返回 CORS 凭据响应头，不使用通配符。额外可信
 Origin 仅适用于普通评论 API、reaction、评论登录与退出；即使携带站长 Cookie，也不能
-调用或读取 `/api/admin/*`。站长控制面板通常与服务同源，因此不依赖跨源 CORS。
+调用或读取 `/api/admin/*`，普通 API 中的 owner 专属分支也会被降级，因此不能删除他人
+评论。站长控制面板通常与服务同源，因此不依赖跨源 CORS。
 
 localhost 跨站连接线上接口时，服务端需要配置：
 

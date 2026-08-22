@@ -81,7 +81,7 @@ func NewRouter(d Deps) *gin.Engine {
 	registerAdminPages(r, d)
 
 	api := r.Group("/api", Timeout(requestTimeout), NoStore())
-	publicAPI := api.Group("", CheckOrigins(siteOrigins...))
+	publicAPI := api.Group("", DowngradeOwnerOrigins(d.Cfg.TrustedSiteOrigins...), CheckOrigins(siteOrigins...))
 	registerAPI(publicAPI, d)
 	adminAPI := api.Group("/admin", CheckBrowserOrigins(adminOrigins...), CheckOrigins(adminOrigins...), RequireOwner())
 	registerAdminAPI(adminAPI, d)

@@ -65,7 +65,7 @@ func TestCORS_PreflightAndHeaders(t *testing.T) {
 	assert.Equal(t, "Origin", w.Header().Get("Vary"), "Vary 无条件带上，避免缓存串味")
 
 	localOrigin := e.cfg.TrustedSiteOrigins[0]
-	for _, path := range []string{"/healthz", "/unsubscribe?token=invalid", "/auth/github/callback"} {
+	for _, path := range []string{"/healthz", "/unsubscribe?token=invalid", "/auth/github/callback", "/api/future", "/api/admin-v2"} {
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Origin", localOrigin)
 		w = httptest.NewRecorder()
@@ -120,6 +120,29 @@ func TestTrustedSiteOrigin_CannotAccessAdmin(t *testing.T) {
 	// 同源 GET 可能不带 Origin，仍由 owner session 正常授权。
 	w = e.doFrom(http.MethodGet, "/api/admin/overview", nil, "", ownerCookie)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestTrustedSiteOrigin_CannotUseOwnerPowersOnPublicAPI(t *testing.T) {
+	e := newTestEnv(t)
+	localOrigin := e.cfg.TrustedSiteOrigins[0]
+	_, authorCookie := e.loginAs(42, "author")
+	_, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+
+	w := e.do(http.MethodPost, "/api/comments", map[string]any{"key": "/post", "body_md": "keep"}, authorCookie)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	commentID := int64(decodeJSON[map[string]any](t, w)["id"].(float64))
+	commentPath := fmt.Sprintf("/api/comments/%d", commentID)
+
+	w = e.doFrom(http.MethodGet, "/api/me", nil, localOrigin, ownerCookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.False(t, decodeJSON[meResponse](t, w).IsOwner, "额外 Origin 只获得普通用户能力")
+
+	w = e.doFrom(http.MethodDelete, commentPath, nil, localOrigin, ownerCookie)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+
+	// 主站上的同一 owner session 保持既有站长能力。
+	w = e.do(http.MethodDelete, commentPath, nil, ownerCookie)
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
 }
 
 func TestCheckOrigin_OnLogout(t *testing.T) {
