@@ -128,6 +128,9 @@ func (s *Service) BanUser(
 		if err != nil {
 			return err
 		}
+		if err := tx.SetNotifyReplies(ctx, userID, false); err != nil {
+			return err
+		}
 		if deleteComments {
 			if _, err := tx.SoftDeleteUserComments(ctx, userID); err != nil {
 				return err

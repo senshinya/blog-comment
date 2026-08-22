@@ -7,6 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// notificationStateAdvisoryKey serializes subscription/global-mail state with recipient selection.
+// It deliberately does not reuse row locks held by comment creation, avoiding cross-user lock inversion.
+const notificationStateAdvisoryKey int64 = 0x62635f6e6f746966
+
 func requireSubscriptionTx(s *Store, method string) error {
 	if _, ok := s.db.(pgx.Tx); !ok {
 		return errors.New(method + " 必须在 Store.Tx 内调用")
@@ -14,9 +18,20 @@ func requireSubscriptionTx(s *Store, method string) error {
 	return nil
 }
 
+func (s *Store) lockNotificationState(ctx context.Context) error {
+	if err := requireSubscriptionTx(s, "lockNotificationState"); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, notificationStateAdvisoryKey)
+	return err
+}
+
 // SetPageSubscription 把订阅设置为调用方给出的最终状态。写操作必须与调用方事务绑定。
 func (s *Store) SetPageSubscription(ctx context.Context, userID, pageID int64, subscribed bool) error {
 	if err := requireSubscriptionTx(s, "SetPageSubscription"); err != nil {
+		return err
+	}
+	if err := s.lockNotificationState(ctx); err != nil {
 		return err
 	}
 	if subscribed {
@@ -44,13 +59,16 @@ func (s *Store) LockPageSubscribers(ctx context.Context, pageID, excludeUserID i
 	if err := requireSubscriptionTx(s, "LockPageSubscribers"); err != nil {
 		return nil, err
 	}
+	if err := s.lockNotificationState(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(ctx, `
 		SELECT `+userCols("u")+`
 		FROM page_subscriptions ps
 		JOIN users u ON u.id = ps.user_id
 		WHERE ps.page_id = $1 AND ps.user_id <> $2
 		ORDER BY u.id
-		FOR SHARE OF ps, u`, pageID, excludeUserID)
+		FOR SHARE OF ps`, pageID, excludeUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +87,9 @@ func (s *Store) LockPageSubscribers(ctx context.Context, pageID, excludeUserID i
 // CancelPageSubscriptionMail 取消某用户在某页面尚未发送的订阅邮件；已发送记录保持不变。
 func (s *Store) CancelPageSubscriptionMail(ctx context.Context, userID, pageID int64) error {
 	if err := requireSubscriptionTx(s, "CancelPageSubscriptionMail"); err != nil {
+		return err
+	}
+	if err := s.lockNotificationState(ctx); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(ctx, `

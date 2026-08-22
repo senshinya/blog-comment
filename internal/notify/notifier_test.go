@@ -53,7 +53,9 @@ func viewer(u *store.User) *auth.Viewer {
 
 func (f *fixture) create(t *testing.T, u *store.User, parent *int64, body string) *comment.CommentView {
 	t.Helper()
-	v, err := f.svc.Create(context.Background(), viewer(u), comment.CreateParams{Key: "/post", Title: "帖子", ParentID: parent, BodyMD: body})
+	v, err := f.svc.Create(context.Background(), viewer(u), comment.CreateParams{
+		Key: "/post", Title: "帖子", ParentID: parent, BodyMD: body, SubscribePage: false,
+	})
 	require.NoError(t, err)
 	return v
 }
@@ -100,9 +102,9 @@ func TestNotifier_ReplyNotifiesOwnerAndParent(t *testing.T) {
 	lu := rep.Headers["List-Unsubscribe"]
 	require.True(t, strings.HasPrefix(lu, "<https://comment.example.com/unsubscribe?token="), lu)
 	tok := strings.TrimSuffix(strings.TrimPrefix(lu, "<https://comment.example.com/unsubscribe?token="), ">")
-	id, err := notify.ParseUnsubscribeToken(secret, tok)
+	scope, err := notify.ParseUnsubscribeToken(secret, tok)
 	require.NoError(t, err)
-	assert.Equal(t, alice.ID, id)
+	assert.Equal(t, notify.UnsubscribeScope{Kind: notify.UnsubscribeGlobal, UserID: alice.ID}, scope)
 	assert.Contains(t, rep.BodyText, "退订：https://comment.example.com/unsubscribe?token="+tok)
 	assert.Equal(t, int32(2), f.wakes.Load())
 }
@@ -143,9 +145,49 @@ func TestNotifier_NoOwnerEmail(t *testing.T) {
 func TestNotifier_TitleFallsBackToKey(t *testing.T) {
 	f := newFixture(t, "owner@x.com")
 	alice := f.user(t, 2, nil)
-	v, err := f.svc.Create(context.Background(), viewer(alice), comment.CreateParams{Key: "/no-title", BodyMD: "x"})
+	v, err := f.svc.Create(context.Background(), viewer(alice), comment.CreateParams{Key: "/no-title", BodyMD: "x", SubscribePage: false})
 	require.NoError(t, err)
 	rows, _ := f.st.ListOutboxByComment(context.Background(), v.ID)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "[博客评论] u2 评论了《/no-title》", rows[0].Subject)
+}
+
+func TestNotifier_PageSubscriptionAndDirectReplyPriority(t *testing.T) {
+	f := newFixture(t, "owner@example.com")
+	author := f.user(t, 31, ptr("author@example.com"))
+	parent := f.user(t, 32, ptr("parent@example.com"))
+	pageSubscriber := f.user(t, 33, ptr("page@example.com"))
+	duplicateReply := f.user(t, 34, ptr(" PARENT@EXAMPLE.COM "))
+	ctx := context.Background()
+
+	for _, subscriber := range []*store.User{parent, pageSubscriber, duplicateReply} {
+		subscribed, err := f.svc.SubscribePage(ctx, viewer(subscriber), "/post", "帖子", true)
+		require.NoError(t, err)
+		assert.True(t, subscribed)
+	}
+	root := f.create(t, parent, nil, "root")
+	reply := f.create(t, author, &root.ID, "reply")
+	rows, err := f.st.ListOutboxByComment(ctx, reply.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	assert.Equal(t, []string{
+		notify.KindOwnerNewComment,
+		notify.KindReply,
+		notify.KindPageSubscription,
+	}, []string{rows[0].Kind, rows[1].Kind, rows[2].Kind})
+	assert.Equal(t, "page@example.com", rows[2].ToEmail)
+	assert.Equal(t, pageSubscriber.ID, *rows[2].RecipientUserID)
+	page, err := f.st.GetPageByKey(ctx, "/post")
+	require.NoError(t, err)
+	assert.Equal(t, page.ID, *rows[2].SubscriptionPageID)
+	assert.Contains(t, rows[2].Subject, "新回复")
+	assert.Equal(t, "List-Unsubscribe=One-Click", rows[2].Headers["List-Unsubscribe-Post"])
+	lu := rows[2].Headers["List-Unsubscribe"]
+	token := strings.TrimSuffix(strings.TrimPrefix(lu, "<https://comment.example.com/unsubscribe?token="), ">")
+	scope, err := notify.ParseUnsubscribeToken(secret, token)
+	require.NoError(t, err)
+	require.NotNil(t, scope.PageID)
+	assert.Equal(t, notify.UnsubscribePage, scope.Kind)
+	assert.Equal(t, pageSubscriber.ID, scope.UserID)
+	assert.Equal(t, page.ID, *scope.PageID)
 }

@@ -42,16 +42,19 @@ func (n *Notifier) Wake() {
 }
 
 func (n *Notifier) CommentCreated(ctx context.Context, tx *store.Store, ev comment.CreatedEvent) error {
+	pageSubscribers, err := tx.LockPageSubscribers(ctx, ev.Page.ID, ev.Author.ID)
+	if err != nil {
+		return fmt.Errorf("读取页面订阅者: %w", err)
+	}
 	var parentAuthor *store.User
 	if ev.Parent != nil {
-		var err error
 		parentAuthor, err = tx.GetUser(ctx, ev.Parent.UserID)
 		if err != nil {
 			return fmt.Errorf("读取父评论作者: %w", err)
 		}
 	}
 
-	for _, recipient := range n.policy.Recipients(ev.Author, parentAuthor) {
+	for _, recipient := range n.policy.Recipients(ev.Author, parentAuthor, pageSubscribers) {
 		data := n.emailData(ev, parentAuthor, recipient)
 		rendered, err := Render(recipient.Kind, data)
 		if err != nil {
@@ -63,19 +66,21 @@ func (n *Notifier) CommentCreated(ctx context.Context, tx *store.Store, ev comme
 			if ev.Author.Email != nil {
 				headers["Reply-To"] = *ev.Author.Email
 			}
-		case KindReply:
+		case KindReply, KindPageSubscription:
 			headers["List-Unsubscribe"] = "<" + data.UnsubscribeURL + ">"
 			headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
 		}
+		var recipientUserID, subscriptionPageID *int64
+		if recipient.User != nil {
+			recipientUserID = &recipient.User.ID
+		}
+		if recipient.Kind == KindPageSubscription {
+			subscriptionPageID = &ev.Page.ID
+		}
 		_, err = tx.EnqueueEmail(ctx, store.EnqueueEmailParams{
-			ToEmail:       recipient.Email,
-			Subject:       rendered.Subject,
-			BodyText:      rendered.Text,
-			BodyHTML:      rendered.HTML,
-			Kind:          recipient.Kind,
-			CommentID:     &ev.Comment.ID,
-			Headers:       headers,
-			NextAttemptAt: n.Now(),
+			ToEmail: recipient.Email, Subject: rendered.Subject, BodyText: rendered.Text, BodyHTML: rendered.HTML,
+			Kind: recipient.Kind, CommentID: &ev.Comment.ID, RecipientUserID: recipientUserID,
+			SubscriptionPageID: subscriptionPageID, Headers: headers, NextAttemptAt: n.Now(),
 		})
 		if err != nil {
 			return fmt.Errorf("写入 outbox: %w", err)
@@ -104,7 +109,10 @@ func (n *Notifier) emailData(ev comment.CreatedEvent, parentAuthor *store.User, 
 		data.ParentQuote = Quote(ev.Parent.BodyMD)
 	}
 	if recipient.Kind == KindReply {
-		data.UnsubscribeURL = n.cfg.PublicURL + "/unsubscribe?token=" + UnsubscribeToken(n.cfg.Secret, recipient.User.ID)
+		data.UnsubscribeURL = n.cfg.PublicURL + "/unsubscribe?token=" + GlobalUnsubscribeToken(n.cfg.Secret, recipient.User.ID)
+	}
+	if recipient.Kind == KindPageSubscription {
+		data.UnsubscribeURL = n.cfg.PublicURL + "/unsubscribe?token=" + PageUnsubscribeToken(n.cfg.Secret, recipient.User.ID, ev.Page.ID)
 	}
 	return data
 }

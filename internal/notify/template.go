@@ -62,13 +62,18 @@ func Subject(kind string, d EmailData) string {
 		return fmt.Sprintf("[博客评论] %s 评论了《%s》", d.AuthorName, d.Title)
 	case KindReply:
 		return fmt.Sprintf("%s 回复了你在《%s》的评论", d.AuthorName, d.Title)
+	case KindPageSubscription:
+		if d.IsReply {
+			return fmt.Sprintf("%s 在《%s》发表了新回复", d.AuthorName, d.Title)
+		}
+		return fmt.Sprintf("%s 在《%s》发表了新评论", d.AuthorName, d.Title)
 	}
 	return ""
 }
 
 // Render 渲染主题、纯文本与 HTML 三份内容；kind 未知返回错误。
 func Render(kind string, d EmailData) (Rendered, error) {
-	if kind != KindOwnerNewComment && kind != KindReply {
+	if kind != KindOwnerNewComment && kind != KindReply && kind != KindPageSubscription {
 		return Rendered{}, fmt.Errorf("未知邮件类型 %q", kind)
 	}
 	var text, html bytes.Buffer

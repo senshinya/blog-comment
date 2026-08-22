@@ -146,6 +146,11 @@ func (s *Service) Create(ctx context.Context, v *auth.Viewer, p CreateParams) (*
 		if err := tx.SetPageSubscription(ctx, author.ID, page.ID, p.SubscribePage); err != nil {
 			return err
 		}
+		if !p.SubscribePage {
+			if err := tx.CancelPageSubscriptionMail(ctx, author.ID, page.ID); err != nil {
+				return err
+			}
+		}
 		var parent *store.Comment
 		depth := 0
 		if p.ParentID != nil {
@@ -222,6 +227,11 @@ func (s *Service) SubscribePage(ctx context.Context, v *auth.Viewer, rawKey, raw
 		}
 		if err := tx.SetPageSubscription(ctx, user.ID, page.ID, subscribed); err != nil {
 			return err
+		}
+		if !subscribed {
+			if err := tx.CancelPageSubscriptionMail(ctx, user.ID, page.ID); err != nil {
+				return err
+			}
 		}
 		result = subscribed
 		return nil

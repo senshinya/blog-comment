@@ -8,9 +8,21 @@ import (
 	"encoding/base64"
 	"errors"
 	"strconv"
+	"strings"
 )
 
 var ErrBadToken = errors.New("无效的退订 token")
+
+const (
+	UnsubscribeGlobal = "global"
+	UnsubscribePage   = "page"
+)
+
+type UnsubscribeScope struct {
+	Kind   string
+	UserID int64
+	PageID *int64
+}
 
 // unsubscribeKey 从 SESSION_SECRET 派生退订专用密钥，与 OAuth state 等用途隔离。
 func unsubscribeKey(secret []byte) []byte {
@@ -19,35 +31,69 @@ func unsubscribeKey(secret []byte) []byte {
 	return m.Sum(nil)
 }
 
-func unsubscribeMAC(secret []byte, id string) []byte {
+func unsubscribeMAC(secret []byte, payload string) []byte {
 	m := hmac.New(sha256.New, unsubscribeKey(secret))
-	m.Write([]byte("unsub:" + id))
+	m.Write([]byte("unsub-v2:" + payload))
 	return m.Sum(nil)
 }
 
-// UnsubscribeToken 生成 base64url(user_id + "." + HMAC-SHA256(K, "unsub:" + user_id))，不过期。
-func UnsubscribeToken(secret []byte, userID int64) string {
-	id := strconv.FormatInt(userID, 10)
-	payload := append([]byte(id+"."), unsubscribeMAC(secret, id)...)
-	return base64.RawURLEncoding.EncodeToString(payload)
+func encodeUnsubscribeToken(secret []byte, payload string) string {
+	raw := append([]byte(payload+"."), unsubscribeMAC(secret, payload)...)
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// ParseUnsubscribeToken 校验签名并返回 user_id；任何不合法都返回 ErrBadToken。
-func ParseUnsubscribeToken(secret []byte, token string) (int64, error) {
+func GlobalUnsubscribeToken(secret []byte, userID int64) string {
+	return encodeUnsubscribeToken(secret, UnsubscribeGlobal+":"+strconv.FormatInt(userID, 10))
+}
+
+func PageUnsubscribeToken(secret []byte, userID, pageID int64) string {
+	return encodeUnsubscribeToken(secret, UnsubscribePage+":"+strconv.FormatInt(userID, 10)+":"+strconv.FormatInt(pageID, 10))
+}
+
+// UnsubscribeToken 保留为全局退订 token 的兼容别名。
+func UnsubscribeToken(secret []byte, userID int64) string {
+	return GlobalUnsubscribeToken(secret, userID)
+}
+
+// ParseUnsubscribeToken 校验签名并返回明确作用域；任何不合法都返回 ErrBadToken。
+func ParseUnsubscribeToken(secret []byte, token string) (UnsubscribeScope, error) {
+	bad := func() (UnsubscribeScope, error) { return UnsubscribeScope{}, ErrBadToken }
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return 0, ErrBadToken
+		return bad()
 	}
-	idPart, mac, ok := bytes.Cut(raw, []byte("."))
-	if !ok {
-		return 0, ErrBadToken
+	payloadPart, mac, ok := bytes.Cut(raw, []byte("."))
+	if !ok || len(mac) != sha256.Size {
+		return bad()
 	}
-	id, err := strconv.ParseInt(string(idPart), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, ErrBadToken
+	payload := string(payloadPart)
+	if !hmac.Equal(mac, unsubscribeMAC(secret, payload)) {
+		return bad()
 	}
-	if !hmac.Equal(mac, unsubscribeMAC(secret, string(idPart))) {
-		return 0, ErrBadToken
+	parts := strings.Split(payload, ":")
+	if len(parts) < 2 {
+		return bad()
 	}
-	return id, nil
+	userID, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || userID <= 0 {
+		return bad()
+	}
+	switch parts[0] {
+	case UnsubscribeGlobal:
+		if len(parts) != 2 {
+			return bad()
+		}
+		return UnsubscribeScope{Kind: UnsubscribeGlobal, UserID: userID}, nil
+	case UnsubscribePage:
+		if len(parts) != 3 {
+			return bad()
+		}
+		pageID, parseErr := strconv.ParseInt(parts[2], 10, 64)
+		if parseErr != nil || pageID <= 0 {
+			return bad()
+		}
+		return UnsubscribeScope{Kind: UnsubscribePage, UserID: userID, PageID: &pageID}, nil
+	default:
+		return bad()
+	}
 }

@@ -144,14 +144,28 @@ func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {
 }
 
 func (s *Store) SetNotifyReplies(ctx context.Context, userID int64, on bool) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET notify_replies = $2, updated_at = now() WHERE id = $1`, userID, on)
-	if err != nil {
+	return s.Tx(ctx, func(tx *Store) error {
+		if err := tx.lockNotificationState(ctx); err != nil {
+			return err
+		}
+		tag, err := tx.db.Exec(ctx, `UPDATE users SET notify_replies = $2, updated_at = now() WHERE id = $1`, userID, on)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return apperr.ErrNotFound
+		}
+		if on {
+			return nil
+		}
+		_, err = tx.db.Exec(ctx, `
+			UPDATE email_outbox
+			SET status = 'cancelled'
+			WHERE recipient_user_id = $1
+			  AND kind IN ('reply', 'page_subscription')
+			  AND status IN ('pending', 'dead')`, userID)
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return apperr.ErrNotFound
-	}
-	return nil
+	})
 }
 
 func (s *Store) BanUser(ctx context.Context, userID int64, reason string) (*User, error) {

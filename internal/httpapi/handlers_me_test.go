@@ -4,9 +4,13 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/senshinya/blog-comment/internal/notify"
+	"github.com/senshinya/blog-comment/internal/store"
 )
 
 func TestMe_Anonymous(t *testing.T) {
@@ -51,6 +55,34 @@ func TestMe_Patch(t *testing.T) {
 	w = e.do(http.MethodPatch, "/api/me", map[string]any{"notify_replies": true})
 	assert.Equal(t, 401, w.Code)
 	assert.Equal(t, "unauthorized", errCode(t, w))
+}
+
+func TestNotifyRepliesCancelsUserDirectedUnsentMail(t *testing.T) {
+	e := newTestEnv(t)
+	user, cookie := e.loginAs(18, "cancel-mail")
+	ctx := context.Background()
+	page, err := e.store.UpsertPage(ctx, "/cancel-mail", "")
+	require.NoError(t, err)
+	commentRow, err := e.store.InsertComment(ctx, store.InsertCommentParams{
+		PageID: page.ID, UserID: user.ID, BodyMD: "x", BodyHTML: "x",
+	})
+	require.NoError(t, err)
+	for _, kind := range []string{notify.KindReply, notify.KindPageSubscription} {
+		_, err = e.store.EnqueueEmail(ctx, store.EnqueueEmailParams{
+			ToEmail: kind + "@example.com", Subject: "x", BodyText: "x", BodyHTML: "x", Kind: kind,
+			CommentID: &commentRow.ID, RecipientUserID: &user.ID, SubscriptionPageID: &page.ID, NextAttemptAt: time.Now(),
+		})
+		require.NoError(t, err)
+	}
+
+	w := e.do(http.MethodPatch, "/api/me", map[string]any{"notify_replies": false}, cookie)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	rows, err := e.store.ListOutboxByComment(ctx, commentRow.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		assert.Equal(t, "cancelled", row.Status)
+	}
 }
 
 func TestMe_Banned(t *testing.T) {

@@ -1,0 +1,9 @@
+{{.AuthorName}} 于 {{.Time}}{{if .IsReply}}在《{{.Title}}》发表了新回复{{else}}在《{{.Title}}》发表了新评论{{end}}。
+
+评论内容：
+{{.BodyMD}}
+
+查看：{{.Link}}
+
+——
+不想再收到这篇讨论的通知？退订：{{.UnsubscribeURL}}

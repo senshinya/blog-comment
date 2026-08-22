@@ -1,10 +1,15 @@
 package notify
 
-import "github.com/senshinya/blog-comment/internal/store"
+import (
+	"strings"
+
+	"github.com/senshinya/blog-comment/internal/store"
+)
 
 const (
-	KindOwnerNewComment = "owner_new_comment"
-	KindReply           = "reply"
+	KindOwnerNewComment  = "owner_new_comment"
+	KindReply            = "reply"
+	KindPageSubscription = "page_subscription"
 )
 
 // Recipient 是一封待发通知的收件人；User 为 nil 表示发往 OWNER_EMAIL。
@@ -22,21 +27,41 @@ type Policy struct {
 
 func (p Policy) isOwner(u *store.User) bool { return u != nil && u.GitHubID == p.OwnerGitHubID }
 
-// Recipients 按设计文档 §8.1 计算收件人，顺序固定：先博主，后父作者。
-func (p Policy) Recipients(author, parentAuthor *store.User) []Recipient {
+// Recipients 按优先级计算收件人：博主、父作者、页面订阅者。邮箱经 trim 后大小写不敏感去重。
+func (p Policy) Recipients(author, parentAuthor *store.User, pageSubscribers []store.User) []Recipient {
 	out := []Recipient{}
-	if p.OwnerEmail != "" && !p.isOwner(author) {
-		out = append(out, Recipient{Kind: KindOwnerNewComment, Email: p.OwnerEmail})
+	seen := map[string]struct{}{}
+	appendRecipient := func(recipient Recipient) {
+		email := strings.TrimSpace(recipient.Email)
+		if email == "" {
+			return
+		}
+		key := strings.ToLower(email)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		recipient.Email = email
+		out = append(out, recipient)
 	}
-	if parentAuthor == nil || parentAuthor.ID == author.ID {
-		return out
+	ownerEmail := strings.TrimSpace(p.OwnerEmail)
+	if ownerEmail != "" && !p.isOwner(author) {
+		appendRecipient(Recipient{Kind: KindOwnerNewComment, Email: ownerEmail})
 	}
-	if parentAuthor.Email == nil || !parentAuthor.NotifyReplies || parentAuthor.Banned() {
-		return out
+	if parentAuthor != nil && parentAuthor.ID != author.ID && parentAuthor.Email != nil && parentAuthor.NotifyReplies && !parentAuthor.Banned() {
+		if !p.isOwner(parentAuthor) || ownerEmail == "" {
+			appendRecipient(Recipient{Kind: KindReply, Email: *parentAuthor.Email, User: parentAuthor})
+		}
 	}
-	if p.isOwner(parentAuthor) && p.OwnerEmail != "" {
-		return out // 上一封博主通知已覆盖
+	for i := range pageSubscribers {
+		subscriber := &pageSubscribers[i]
+		if subscriber.ID == author.ID || subscriber.Email == nil || !subscriber.NotifyReplies || subscriber.Banned() {
+			continue
+		}
+		if p.isOwner(subscriber) && ownerEmail != "" {
+			continue
+		}
+		appendRecipient(Recipient{Kind: KindPageSubscription, Email: *subscriber.Email, User: subscriber})
 	}
-	out = append(out, Recipient{Kind: KindReply, Email: *parentAuthor.Email, User: parentAuthor})
 	return out
 }

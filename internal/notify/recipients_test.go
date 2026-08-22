@@ -2,6 +2,7 @@ package notify_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -58,7 +59,7 @@ func TestRecipients(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.p.Recipients(tc.author, tc.parent)
+			got := tc.p.Recipients(tc.author, tc.parent, nil)
 			assert.Equal(t, tc.want, kinds(got))
 			for _, r := range got {
 				if r.Kind == notify.KindReply {
@@ -69,4 +70,29 @@ func TestRecipients(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPageSubscriptionRecipients_PriorityDedupAndEligibility(t *testing.T) {
+	const ownerGH = 1000
+	author := user(20, 20, ptr("author@example.com"))
+	parent := user(21, 21, ptr(" Shared@Example.com "))
+	sameMailbox := user(22, 22, ptr("shared@example.COM"))
+	pageOnly := user(23, 23, ptr("page@example.com"))
+	noEmail := user(24, 24, nil)
+	optedOut := user(25, 25, ptr("out@example.com"))
+	optedOut.NotifyReplies = false
+	banned := user(26, 26, ptr("banned@example.com"))
+	banned.BannedAt = ptr(time.Now())
+	ownerSubscriber := user(27, ownerGH, ptr("owner-account@example.com"))
+
+	policy := notify.Policy{OwnerEmail: " OWNER@example.com ", OwnerGitHubID: ownerGH}
+	got := policy.Recipients(author, parent, []store.User{
+		*sameMailbox, *pageOnly, *noEmail, *optedOut, *banned, *ownerSubscriber, *author,
+	})
+	assert.Equal(t, []string{
+		"owner_new_comment:OWNER@example.com",
+		"reply:Shared@Example.com",
+		"page_subscription:page@example.com",
+	}, kinds(got))
+	assert.Equal(t, pageOnly.ID, got[2].User.ID)
 }

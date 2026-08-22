@@ -9,6 +9,7 @@ import (
 
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/notify"
+	"github.com/senshinya/blog-comment/internal/store"
 )
 
 const unsubscribePage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title></head>
@@ -30,15 +31,39 @@ func fmtPage(title, desc string) string {
 // 不做 Origin 校验（来源是邮件客户端），效果只有 notify_replies = false。
 func unsubscribe(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id, err := notify.ParseUnsubscribeToken(d.Cfg.SessionSecret, c.Query("token"))
+		scope, err := notify.ParseUnsubscribeToken(d.Cfg.SessionSecret, c.Query("token"))
 		if err != nil {
 			unsubscribeHTML(c, http.StatusBadRequest, "退订链接无效", "链接可能不完整或已被篡改。你也可以在评论区的通知开关中关闭回复通知。")
 			return
 		}
-		if err := d.Store.SetNotifyReplies(c.Request.Context(), id, false); err != nil && !errors.Is(err, apperr.ErrNotFound) {
+		description := "你不会再收到回复或讨论订阅通知。如需重新开启，可在评论区的通知开关中打开。"
+		err = d.Store.Tx(c.Request.Context(), func(tx *store.Store) error {
+			switch scope.Kind {
+			case notify.UnsubscribeGlobal:
+				err := tx.SetNotifyReplies(c.Request.Context(), scope.UserID, false)
+				if errors.Is(err, apperr.ErrNotFound) {
+					return nil
+				}
+				return err
+			case notify.UnsubscribePage:
+				if scope.PageID == nil {
+					return notify.ErrBadToken
+				}
+				if err := tx.SetPageSubscription(c.Request.Context(), scope.UserID, *scope.PageID, false); err != nil {
+					return err
+				}
+				return tx.CancelPageSubscriptionMail(c.Request.Context(), scope.UserID, *scope.PageID)
+			default:
+				return notify.ErrBadToken
+			}
+		})
+		if err != nil {
 			writeError(c, err)
 			return
 		}
-		unsubscribeHTML(c, http.StatusOK, "已退订", "你不会再收到回复通知。如需重新开启，可在评论区的通知开关中打开。")
+		if scope.Kind == notify.UnsubscribePage {
+			description = "你不会再收到这篇讨论的订阅通知；全局通知开关与其他讨论订阅保持不变。"
+		}
+		unsubscribeHTML(c, http.StatusOK, "已退订", description)
 	}
 }
