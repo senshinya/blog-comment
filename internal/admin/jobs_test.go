@@ -144,7 +144,7 @@ func TestAdminJobFormalImportRequiresMatchingRecentSucceededDryRun(t *testing.T)
 	st := storetest.Open(t)
 	owner := serviceUser(t, st, 1000, "owner")
 	other := serviceUser(t, st, 1001, "other")
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond).Add(500 * time.Nanosecond)
 	svc := &admin.Service{Store: st, GitHubTokenAvailable: true, Now: func() time.Time { return now }}
 	ownerActor := admin.Actor{UserID: owner.ID, Owner: true}
 	request := admin.ImportJobRequest{Repo: "owner/repo", Categories: []string{"First", "Second"}, DryRun: true}
@@ -178,7 +178,9 @@ func TestAdminJobFormalImportRequiresMatchingRecentSucceededDryRun(t *testing.T)
 		})
 	}
 
-	require.NoError(t, st.QueryRow(ctx, `UPDATE admin_jobs SET finished_at = $2 WHERE id = $1 RETURNING id`, dry.ID, now.Add(-30*time.Minute-time.Nanosecond)).Scan(new(int64)))
+	// PostgreSQL timestamps have microsecond precision, so cross the boundary by
+	// one full microsecond instead of relying on sub-microsecond clock precision.
+	require.NoError(t, st.QueryRow(ctx, `UPDATE admin_jobs SET finished_at = $2 WHERE id = $1 RETURNING id`, dry.ID, now.Add(-30*time.Minute-time.Microsecond)).Scan(new(int64)))
 	_, err = svc.EnqueueImport(ctx, ownerActor, formal, "req-stale")
 	assert.ErrorIs(t, err, apperr.ErrConflict)
 	require.NoError(t, st.QueryRow(ctx, `UPDATE admin_jobs SET finished_at = $2, status = 'failed' WHERE id = $1 RETURNING id`, dry.ID, now).Scan(new(int64)))
