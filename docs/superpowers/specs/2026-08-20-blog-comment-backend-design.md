@@ -1,7 +1,7 @@
 # blog-comment 后端设计
 
 日期：2026-08-20
-状态：待评审
+状态：已实现；公开评论接口由 `2026-08-22-public-comment-experience-design.md` 修订
 范围：Go 评论服务 + giscus 导入器。博客侧（blog-clarity）的前端接入另开 spec，本文第 7 节的 API 即其契约。
 
 ## 1. 目标与范围
@@ -205,8 +205,10 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 | subject | text NOT NULL | |
 | body_text | text NOT NULL | |
 | body_html | text NOT NULL | |
-| kind | text NOT NULL | `owner_new_comment` / `reply`；CHECK |
+| kind | text NOT NULL | `owner_new_comment` / `reply` / `page_subscription`；CHECK |
 | comment_id | bigint FK comments NULL | 触发这封信的评论 |
+| recipient_user_id | bigint FK users NULL | 用户定向通知的收件用户；用于原子退订与封禁取消 |
+| subscription_page_id | bigint FK pages NULL | 单篇订阅通知所属页面 |
 | status | text NOT NULL DEFAULT 'pending' | `pending` / `sent` / `dead` / `cancelled`；CHECK |
 | attempts | int NOT NULL DEFAULT 0 | |
 | next_attempt_at | timestamptz NOT NULL | |
@@ -216,7 +218,14 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 
 唯一约束 `(comment_id, kind, to_email)`；部分索引 `(next_attempt_at) WHERE status = 'pending'`。
 
-### 3.7 page key 规范化
+### 3.7 page_subscriptions
+
+`(user_id, page_id)` 为主键，均为级联删除外键；记录登录用户对单篇页面讨论的订阅。
+`notify_replies` 是所有用户定向邮件的全局总开关，单篇订阅不能绕过它。通知状态变更、
+收件人选择与 outbox 取消统一先取得事务级 advisory lock，再取得 user/subscription/outbox
+行锁，避免并发订阅、全局关闭、封禁与投递出现锁序反转。
+
+### 3.8 page key 规范化
 
 服务端对所有入口（发评论、页面 reaction、thread、counts、导入）统一规范化：
 
@@ -226,7 +235,7 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 4. 含 `..` 段、空白或控制字符、长度 > 512 → `validation` 错误。
 5. 大小写保留。
 
-### 3.8 不建表的部分
+### 3.9 不建表的部分
 
 - 评论限速：查 `comments` 表该用户最近时间窗的条数。
 - 登录与 reaction 的限速：进程内内存（单实例）。
@@ -313,7 +322,7 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 
 `GET /api/pages/thread` 采用**顶层分页、子树整棵带**：
 
-1. 按 `(created_at, id)` 升序取顶层评论（`parent_id IS NULL`，含已删除），`LIMIT limit + 1` 判断是否还有下一页。cursor 为上一页最后一条顶层评论的 `(created_at, id)` 经 base64url 编码的不透明串。
+1. 按 `order=asc|desc` 选择 `(created_at, id)` 方向取顶层评论（`parent_id IS NULL`，含已删除），`LIMIT limit + 1` 判断是否还有下一页。cursor 是带版本和方向的 base64url JSON；旧格式、损坏值和跨方向复用均拒绝。
 2. 用一条递归 CTE 取这批顶层评论的全部后代。
 3. 在 Go 中用显式栈（不递归）拼树，自底向上裁掉「已删除且没有未删除后代」的节点；仍有未删除后代的已删除节点保留为占位符。
 4. 拍平成数组下发，顺序为先序遍历、同层按 `created_at` 升序。
@@ -321,6 +330,10 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 因为裁剪在取数之后，一页返回的顶层评论可能少于 `limit`；`next_cursor` 仍按第 1 步取到的最后一条计算。
 
 `total_comments` 为该页面未删除评论总数。
+
+邮件深链接使用 `GET /api/pages/thread/focus?key=&comment_id=`。服务端验证目标属于页面、
+沿父链找到顶层根并返回目标所在完整可见子树；客户端渲染后再滚动到锚点，不依赖目标
+恰好在普通分页第一页。
 
 ## 7. API
 
@@ -361,14 +374,17 @@ docker-compose.yml   本地开发：postgres + mailpit（+ 服务本身可选）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/pages/thread?key=&cursor=&limit=` | `limit` 默认 50，最大 100 |
-| GET | `/api/pages/counts?key=&key=…` | 最多 50 个 key |
+| GET | `/api/pages/thread?key=&order=&cursor=&limit=` | `order` 默认 `asc`；`limit` 默认 50，最大 100 |
+| GET | `/api/pages/thread/focus?key=&comment_id=` | 返回目标评论所在完整可见子树 |
+| GET | `/api/pages/counts?key=&key=…` | 最多 50 个 key；sessionless 公共缓存 |
+| GET | `/api/comments/recent?cursor=&limit=` | 最近未删除评论的安全公共投影 |
+| GET | `/avatar/:user_id/:token` | HMAC capability 保护的 sessionless GitHub 头像代理 |
 
 thread 响应：
 
 ```json
 {
-  "page": { "id": 1, "key": "/some-post", "title": "…", "reactions": { "+1": 3 }, "viewer_reactions": ["+1"] },
+  "page": { "id": 1, "key": "/some-post", "title": "…", "reactions": { "+1": 3 }, "viewer_reactions": ["+1"], "viewer_subscribed": true },
   "comments": [ … ],
   "next_cursor": "…",
   "total_comments": 42
@@ -400,11 +416,13 @@ counts 响应：`{ "/a": { "comments": 3, "reactions": { "heart": 2 } }, "/b": {
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/comments` | `{ "key", "title", "parent_id"?, "body_md" }` → 201 评论对象 |
+| POST | `/api/comments/preview` | `{ "body_md" }` → 与发布一致的消毒后 `body_html`；登录且独立限速 |
+| POST | `/api/comments` | `{ "key", "title", "parent_id"?, "body_md", "subscribe_page" }` → 201 评论对象 |
 | PATCH | `/api/comments/:id` | `{ "body_md" }` → 200 评论对象。仅作者 |
 | DELETE | `/api/comments/:id` | 204。作者或博主。软删除 |
+| PUT | `/api/pages/subscription` | `{ "key", "subscribed" }`；只操作已有页面，不创建页面或改标题 |
 
-POST 的服务端顺序：登录 → 未封禁 → 限速 → 规范化 key 并 upsert 页面（刷新 title）→ 若有 `parent_id`，校验其存在、同页面、未删除、`depth < 50` → 渲染 Markdown → 开事务：插入评论、写 outbox → 提交 → 叫醒 worker → 返回。
+POST 的服务端顺序：登录 → 未封禁 → 限速 → 规范化和渲染 → 开事务并按统一通知锁序锁定状态与用户 → upsert 页面（刷新 title）→ 设置 `subscribe_page` 最终状态 → 校验父评论 → 插入评论、写 outbox → 提交 → 叫醒 worker → 返回。
 
 PATCH 不设时限；重新渲染，置 `edited_at`。编辑不发邮件。
 
@@ -436,7 +454,7 @@ PATCH 不设时限；重新渲染，置 `edited_at`。编辑不发邮件。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET / POST | `/unsubscribe?token=` | 校验 HMAC → `notify_replies = false` → 返回极简 HTML「已退订，可在评论区重新开启」。POST 供 `List-Unsubscribe-Post` 一键退订 |
+| GET / POST | `/unsubscribe?token=` | 校验作用域 HMAC：reply 关闭全局通知并取消未发用户邮件；page 只取消对应页面订阅与未发邮件。POST 供一键退订 |
 | GET | `/healthz` | 200 / 503 |
 | GET | `/dev` | 仅 `ENV=development`。embed 的静态 HTML：登录按钮、textarea、几个按钮直接 fetch 本机 API，用于手工跑通 OAuth → 发评论 → mailpit 收信 |
 
@@ -444,7 +462,9 @@ PATCH 不设时限；重新渲染，置 `edited_at`。编辑不发邮件。
 
 Recovery → 请求 ID（接受或生成 `X-Request-ID`，回写响应头）+ slog 访问日志 → 安全响应头 → CORS → 会话解析 → 路由级 `CheckOrigin`（非 GET 的 `/api/*` 与 `POST /auth/logout`）、`RequireLogin`、`RequireNotBanned`、`RequireOwner`。
 
-CORS：`Access-Control-Allow-Origin` 精确回 `SITE_ORIGIN`，`Allow-Credentials: true`，`Allow-Methods: GET, POST, PUT, PATCH, DELETE`，`Allow-Headers: Content-Type`，`Max-Age: 86400`。
+CORS：普通 viewer API 精确允许 `SITE_ORIGIN` 与 `TRUSTED_SITE_ORIGINS` 并携带凭据；额外
+Origin 上的 owner session 按普通用户降权。counts/recent/avatar 不读 session、不允许凭据，
+带 ETag 和公共缓存。管理 API 仅允许控制面板双 Origin。
 
 ### 7.10 校验上限
 
@@ -505,7 +525,10 @@ zh-CN，text + HTML 双版本（`text/template` + `html/template`，模板 embed
 
 ### 8.5 退订 token
 
-`base64url(user_id + "." + HMAC-SHA256(K, "unsub:" + user_id))`，其中 `K = HMAC-SHA256(SESSION_SECRET, "unsubscribe")`。不设过期。校验用常量时间比较。效果仅为 `notify_replies = false`；重新开启只能通过 `PATCH /api/me`。
+v2 token 对 `global:user_id` 或 `page:user_id:page_id` payload 做用途隔离的 HMAC-SHA256，
+不设过期并用常量时间比较；两个作用域不可互换。为保证已发送邮件可用，解析器仍接受
+v0.1.2 的合法无作用域 token，并只映射为 global。全局关闭可由 `PATCH /api/me` 重开，
+单篇订阅可由 `PUT /api/pages/subscription` 重开。
 
 ## 9. giscus 导入器
 

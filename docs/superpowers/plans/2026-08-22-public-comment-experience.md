@@ -4,6 +4,8 @@
 
 **Goal:** Replace the pre-integration public API with focusable/ordered threads, server preview, page subscriptions, safe public feeds/caching, and a GitHub avatar proxy, then ship v0.1.3.
 
+**Status:** Implemented and verified; release steps remain until v0.1.3 artifacts are published.
+
 **Architecture:** Keep domain rules in `internal/comment` and `internal/notify`, PostgreSQL state and locking in `internal/store`, and HTTP parsing/caching in `internal/httpapi`. Viewer-independent cached routes are registered before session middleware; viewer-dependent routes remain in the no-store API group. A single v4 migration owns subscription/outbox schema and the recent-comments index.
 
 **Tech Stack:** Go 1.26, Gin, pgx/PostgreSQL, Goose SQL migrations, Goldmark/Bluemonday, testify, standard `net/http`.
@@ -18,11 +20,11 @@
 - Modify: `internal/store/outbox.go`
 - Test: `internal/store/outbox_test.go`
 
-- [ ] **Step 1: Write failing migration and outbox projection tests**
+- [x] **Step 1: Write failing migration and outbox projection tests**
 
 Add tests that migrate a v3 fixture containing owner/reply outbox rows, assert reply `recipient_user_id` equals the replied-to parent author, owner fields stay null, statuses/content remain byte-identical, the new kind/check/table/indexes exist, and Down→v3→Up succeeds. Add an `OutboxEmail` round-trip test for both new nullable IDs.
 
-- [ ] **Step 2: Run the RED tests**
+- [x] **Step 2: Run the RED tests**
 
 Run:
 
@@ -32,7 +34,7 @@ env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1
 
 Expected: FAIL because migration v4 and the outbox fields do not exist.
 
-- [ ] **Step 3: Add the migration**
+- [x] **Step 3: Add the migration**
 
 Use the following schema contract:
 
@@ -67,7 +69,7 @@ CREATE INDEX comments_recent_live_idx
 
 Down deletes `page_subscription` rows before restoring the old kind constraint, then drops the new indexes, columns, and table.
 
-- [ ] **Step 4: Extend `OutboxEmail` and enqueue parameters**
+- [x] **Step 4: Extend `OutboxEmail` and enqueue parameters**
 
 Add:
 
@@ -78,7 +80,7 @@ SubscriptionPageID *int64
 
 to `OutboxEmail` and `EnqueueEmailParams`, include them in column/scan/insert lists, and keep nil valid for owner notifications.
 
-- [ ] **Step 5: Run GREEN and commit**
+- [x] **Step 5: Run GREEN and commit**
 
 Run the RED command plus all store tests, then commit:
 
@@ -98,7 +100,7 @@ git commit -m "feat(store): 添加页面订阅与通知收件人结构"
 - Modify: `internal/httpapi/handlers_comments_test.go`
 - Modify: `internal/httpapi/server.go`
 
-- [ ] **Step 1: Write RED tests for order and focus**
+- [x] **Step 1: Write RED tests for order and focus**
 
 Cover asc/desc roots across pages, descendants always ascending, opaque cursors embedding order, legacy/malformed/mismatched cursors, deep focused replies, cross-page focus, deleted leaf 404, and a deleted placeholder with live descendants.
 
@@ -109,7 +111,7 @@ func (s *Service) Thread(ctx context.Context, v *auth.Viewer, rawKey, rawOrder, 
 func (s *Service) FocusThread(ctx context.Context, v *auth.Viewer, rawKey string, commentID int64) (*FocusThreadView, error)
 ```
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/store ./internal/comment ./internal/httpapi -run 'Test.*(ThreadOrder|FocusThread|CursorOrder)' -v
@@ -117,15 +119,15 @@ env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1
 
 Expected: compile failures for the new order/focus APIs.
 
-- [ ] **Step 3: Implement ordered roots and versioned cursors**
+- [x] **Step 3: Implement ordered roots and versioned cursors**
 
 Define a typed `store.CommentOrder` with only `asc` and `desc`. Build the SQL order/comparison from the validated enum, never raw request text. Encode new cursors as base64url JSON containing `v`, `order`, RFC3339Nano time, and ID. Reject old or mismatched cursors as `apperr.Invalid("cursor", "无效")`.
 
-- [ ] **Step 4: Implement focus root resolution**
+- [x] **Step 4: Implement focus root resolution**
 
 Add a recursive parent CTE constrained by page ID that returns the root comment ID for a target. Load that root plus descendants, run `Assemble`, require the focused ID to survive pruning, and reuse the normal reactions/view projection.
 
-- [ ] **Step 5: Add HTTP parsing and routes**
+- [x] **Step 5: Add HTTP parsing and routes**
 
 Add `order` parsing to `/api/pages/thread` and register:
 
@@ -135,7 +137,7 @@ api.GET("/pages/thread/focus", h.getFocusedThread)
 
 The response contains `page`, `comments`, `focus_comment_id`, and `total_comments`.
 
-- [ ] **Step 6: Run GREEN and commit**
+- [x] **Step 6: Run GREEN and commit**
 
 Run the focused command and full store/comment/httpapi race suites, then commit:
 
@@ -156,17 +158,17 @@ git commit -m "feat(api): 支持评论排序与深链接定位"
 - Modify: `internal/comment/service.go`
 - Modify: `internal/comment/service_test.go`
 
-- [ ] **Step 1: Write RED tests**
+- [x] **Step 1: Write RED tests**
 
 Assert validation JSON uses `field` plus `Validation.Msg` without a field prefix, while non-validation errors omit `field`. Preview tests cover auth, ban, Origin/JSON, empty/10,000/10,001 rune bodies, exact equality with publish rendering, no DB/outbox writes, and 30/min independent limiting.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/comment ./internal/httpapi -run 'Test.*(ValidationField|Preview)' -v
 ```
 
-- [ ] **Step 3: Implement error projection and preview**
+- [x] **Step 3: Implement error projection and preview**
 
 Extend `errorDetail` with:
 
@@ -176,7 +178,7 @@ Field string `json:"field,omitempty"`
 
 For `apperr.Validation`, set `Field=v.Field` and `Message=v.Msg`. Add `Service.Preview` that calls only `NormalizeBody` and `markdown.Render`. Add a dedicated injectable `PreviewLimiter` defaulting to `ratelimit.New(30, time.Minute)` and route `POST /api/comments/preview` behind login/not-banned middleware.
 
-- [ ] **Step 4: Run GREEN and commit**
+- [x] **Step 4: Run GREEN and commit**
 
 ```bash
 git add internal/httpapi/errors.go internal/httpapi/errors_test.go internal/httpapi/handlers_comments.go internal/httpapi/handlers_comments_test.go internal/httpapi/helpers_test.go internal/httpapi/server.go internal/comment/service.go internal/comment/service_test.go
@@ -195,17 +197,17 @@ git commit -m "feat(api): 添加一致的 Markdown 预览与字段错误"
 - Modify: `internal/httpapi/handlers_comments_test.go`
 - Modify: `internal/httpapi/server.go`
 
-- [ ] **Step 1: Write RED store/service/HTTP tests**
+- [x] **Step 1: Write RED store/service/HTTP tests**
 
-Cover idempotent subscribe/unsubscribe, unknown page unsubscribe, `viewer_subscribed`, required `subscribe_page`, comment+subscription rollback, no-email subscription persistence, ban/auth/origin rules, and page creation on explicit subscribe.
+Cover idempotent subscribe/unsubscribe, unknown page behavior, `viewer_subscribed`, required `subscribe_page`, comment+subscription rollback, no-email subscription persistence, ban/auth/origin rules, and rejection of standalone page creation/title overwrite.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/store ./internal/comment ./internal/httpapi -run 'Test.*(PageSubscription|SubscribePage)' -v
 ```
 
-- [ ] **Step 3: Implement transaction-only store methods**
+- [x] **Step 3: Implement transaction-only store methods**
 
 Provide exact methods:
 
@@ -218,11 +220,11 @@ func (s *Store) CancelPageSubscriptionMail(ctx context.Context, userID, pageID i
 
 Mutation/locking methods reject non-transaction stores where atomicity requires it. Subscriber rows and joined users are locked in stable user-ID order before outbox insertion.
 
-- [ ] **Step 4: Update comment and standalone subscription APIs**
+- [x] **Step 4: Update comment and standalone subscription APIs**
 
-Add `SubscribePage bool` to create params/request and make it the desired final state inside the existing create transaction. Add `ViewerSubscribed` to `PageView`. Implement `PUT /api/pages/subscription` with `{key,title,subscribed}` and return `{subscribed}`.
+Add `SubscribePage bool` to create params/request and make it the desired final state inside the existing create transaction. Add `ViewerSubscribed` to `PageView`. Implement `PUT /api/pages/subscription` with `{key,subscribed}` for existing pages and return `{subscribed}`.
 
-- [ ] **Step 5: Run GREEN and commit**
+- [x] **Step 5: Run GREEN and commit**
 
 ```bash
 git add internal/store/subscriptions.go internal/store/subscriptions_test.go internal/comment/service.go internal/comment/service_test.go internal/comment/view.go internal/httpapi/handlers_comments.go internal/httpapi/handlers_comments_test.go internal/httpapi/server.go
@@ -249,21 +251,21 @@ git commit -m "feat(comments): 添加单篇讨论订阅"
 - Modify: `internal/store/users.go`
 - Modify: `internal/store/users_test.go`
 
-- [ ] **Step 1: Write RED policy and transaction tests**
+- [x] **Step 1: Write RED policy and transaction tests**
 
 Cover owner→reply→subscription priority, case-insensitive trimmed-email dedupe, author/banned/no-email/global-off exclusion, root/reply page subjects, scoped token purpose separation, page-only unsubscribe, global-off cancellation, audit-free rollback, and reverse worker/unsubscribe interleavings using DB-observable lock waits rather than sleeps.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/store ./internal/notify ./internal/httpapi -run 'Test.*(PageSubscription|ScopedUnsubscribe|NotifyRepliesCancels)' -v
 ```
 
-- [ ] **Step 3: Add notification kind and recipient projection**
+- [x] **Step 3: Add notification kind and recipient projection**
 
 Add `KindPageSubscription`. Resolve base owner/reply recipients, load locked page subscribers, and deduplicate by `strings.ToLower(strings.TrimSpace(email))` in priority order. Enqueue user/page identifiers for reply/page rows.
 
-- [ ] **Step 4: Add page template and scoped tokens**
+- [x] **Step 4: Add page template and scoped tokens**
 
 Represent parsed tokens as:
 
@@ -277,11 +279,11 @@ type UnsubscribeScope struct {
 
 Sign distinct canonical payloads for `global` and `page`. Page email gets page-specific List-Unsubscribe headers; reply retains global scope.
 
-- [ ] **Step 5: Make disable/unsubscribe atomic with outbox cancellation**
+- [x] **Step 5: Make disable/unsubscribe atomic with outbox cancellation**
 
 Global disable updates the user and cancels pending/dead reply/page rows in one transaction. Page unsubscribe deletes the subscription and cancels matching unsent page rows in one transaction. Preserve sent rows and return idempotent success for absent subscriptions/users where the existing unsubscribe endpoint did so.
 
-- [ ] **Step 6: Run high-count concurrency GREEN and commit**
+- [x] **Step 6: Run high-count concurrency GREEN and commit**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=20 -p 1 ./internal/store ./internal/notify ./internal/httpapi -run 'Test.*(PageSubscription|ScopedUnsubscribe|NotifyRepliesCancels)' -v
@@ -302,25 +304,25 @@ git commit -m "feat(notify): 支持单篇订阅通知与作用域退订"
 - Modify: `internal/httpapi/middleware_test.go`
 - Modify: `internal/httpapi/server.go`
 
-- [ ] **Step 1: Write RED safe-projection and cache tests**
+- [x] **Step 1: Write RED safe-projection and cache tests**
 
 Recent tests cover stable desc pagination, live-only filtering, default/max limits, no email/body_md/viewer fields, and empty arrays. HTTP tests send valid-near-expiry, expired, and forged session cookies and assert no `Set-Cookie`, no credential CORS header, exact Origin/Vary, ETag/304, and cache directives for both recent and counts.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/store ./internal/comment ./internal/httpapi -run 'Test.*(RecentComments|PublicCountsCache)' -v
 ```
 
-- [ ] **Step 3: Implement recent store/service projection**
+- [x] **Step 3: Implement recent store/service projection**
 
-Query the partial index by `(created_at,id) < cursor`, join page/user, and expose a dedicated DTO. The public author avatar is the proxy URL based on `PUBLIC_URL` and internal user ID.
+Query the partial index by `(created_at,id) < cursor`, join page/user, and expose a dedicated DTO. The public author avatar is the proxy URL based on `PUBLIC_URL`, internal user ID, and a purpose-bound HMAC capability.
 
-- [ ] **Step 4: Register exact public routes before sessions**
+- [x] **Step 4: Register exact public routes before sessions**
 
 Register counts and recent before `r.Use(d.Sessions.Middleware())`. Use exact allowed Origins, omit `Access-Control-Allow-Credentials`, set `Vary: Origin`, marshal deterministic JSON, derive a quoted SHA-256 ETag, honor `If-None-Match`, and set `public, max-age=30, stale-while-revalidate=60`.
 
-- [ ] **Step 5: Run GREEN and commit**
+- [x] **Step 5: Run GREEN and commit**
 
 ```bash
 git add internal/store/comments.go internal/store/comments_test.go internal/comment/service.go internal/comment/service_test.go internal/httpapi/handlers_public.go internal/httpapi/handlers_public_test.go internal/httpapi/middleware.go internal/httpapi/middleware_test.go internal/httpapi/server.go
@@ -339,21 +341,21 @@ git commit -m "feat(api): 添加可缓存的公开评论读取接口"
 - Modify: `internal/httpapi/handlers_me.go`
 - Modify: `internal/httpapi/handlers_me_test.go`
 
-- [ ] **Step 1: Write RED proxy and projection tests**
+- [x] **Step 1: Write RED proxy and projection tests**
 
-Use an injected `AvatarClient`. Test exact HTTPS host validation, no userinfo/custom port, no auth/cookie forwarding, same-origin redirect only, timeout, 2 MiB+1 rejection, JPEG/PNG/WebP/GIF acceptance, SVG/text rejection, fixed private errors, ETag/304, one-hour cache, and no session cookie mutation. Assert thread/focus/recent/me user projections use `{PUBLIC_URL}/avatar/{id}`.
+Use an injected `AvatarClient`. Test HMAC capability validation, exact HTTPS host validation, no userinfo/custom port, no auth/cookie forwarding, same-origin redirect only, timeout, 2 MiB+1 rejection, JPEG/PNG/WebP/GIF acceptance, SVG/text rejection, fixed private errors, ETag/304, one-hour cache, and no session cookie mutation. Assert thread/focus/recent/me user projections use `{PUBLIC_URL}/avatar/{id}/{token}`.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./internal/comment ./internal/httpapi -run 'Test.*Avatar' -v
 ```
 
-- [ ] **Step 3: Implement proxy boundary**
+- [x] **Step 3: Implement proxy boundary**
 
 Add `AvatarClient *http.Client` to `Deps`, defaulting to a clone with a short timeout and exact-origin redirect policy. Parse stored URLs before requesting, set only `Accept`, use `io.LimitReader` with a 2 MiB+1 sentinel, detect/validate MIME, hash bytes for ETag, and return fixed `not_found`/`bad_gateway` bodies without upstream text.
 
-- [ ] **Step 4: Replace public avatar projections**
+- [x] **Step 4: Replace public avatar projections**
 
 Centralize in `internal/comment/view.go`:
 
@@ -363,7 +365,7 @@ func AvatarProxyURL(publicURL string, userID int64) string
 
 and use it in comment/focus/recent/me responses. Do not change stored GitHub avatar URLs or importer behavior.
 
-- [ ] **Step 5: Run GREEN and commit**
+- [x] **Step 5: Run GREEN and commit**
 
 ```bash
 git add internal/httpapi/handlers_avatar.go internal/httpapi/handlers_avatar_test.go internal/httpapi/server.go internal/httpapi/helpers_test.go internal/comment/service.go internal/comment/view.go internal/httpapi/handlers_me.go internal/httpapi/handlers_me_test.go
@@ -379,15 +381,15 @@ git commit -m "feat(api): 添加安全缓存的 GitHub 头像代理"
 - Modify: `docs/superpowers/specs/2026-08-22-public-comment-experience-design.md`
 - Modify: `docs/superpowers/plans/2026-08-22-public-comment-experience.md`
 
-- [ ] **Step 1: Update documentation tests first**
+- [x] **Step 1: Update documentation tests first**
 
 Extend README/API literal contract tests to require order/focus/preview/recent/subscription/error field/cache/avatar/scoped unsubscribe and to retain the explicit no-image policy.
 
-- [ ] **Step 2: Run docs RED, then update docs**
+- [x] **Step 2: Run docs RED, then update docs**
 
 Document complete request/response examples, breaking cursor behavior, `credentials: "omit"` for cached reads, migration/backfill, delivery dedupe, and operational cache/avatar limits. Mark the new spec implemented only after all gates pass.
 
-- [ ] **Step 3: Run full verification**
+- [x] **Step 3: Run full verification**
 
 ```bash
 env -u GOROOT TEST_DATABASE_URL="$TEST_DATABASE_URL" go test -race -count=1 -p 1 ./...
@@ -402,11 +404,11 @@ go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 Run migration v3→v4→v3→v4 in a unique temporary database and prove cleanup. Run high-risk notification/thread/session/cache tests with `-race -count=20 -p 1`.
 
-- [ ] **Step 4: Perform independent spec and quality/security review**
+- [x] **Step 4: Perform independent spec and quality/security review**
 
 Review every requirement against the design, then review auth/CORS/cache/outbox locks/SSRF/privacy adversarially. Fix every Critical or Important with a new RED test and separate commit; rerun all gates.
 
-- [ ] **Step 5: Commit docs**
+- [x] **Step 5: Commit docs**
 
 ```bash
 git add README.md docs/api.md docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md docs/superpowers/specs/2026-08-22-public-comment-experience-design.md docs/superpowers/plans/2026-08-22-public-comment-experience.md
@@ -429,7 +431,7 @@ git push origin main
 gh run list --branch main --limit 10
 ```
 
-Wait for required main workflows to succeed before tagging so the tag workflow wins the shared `latest`/`sha-*` publication race.
+Wait for required main workflows to succeed before tagging. The main run alone publishes `latest`; the later tag run publishes semver tags and deterministically refreshes the shared `sha-*` tag without a concurrent writer.
 
 - [ ] **Step 3: Tag and create the release**
 

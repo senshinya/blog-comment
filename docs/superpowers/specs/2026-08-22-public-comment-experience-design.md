@@ -1,7 +1,7 @@
 # Public Comment Experience Design
 
-**Date:** 2026-08-22  
-**Status:** Approved for implementation
+**Date:** 2026-08-22
+**Status:** Implemented and verified; v0.1.3 publication pending
 
 ## 1. Goal
 
@@ -142,10 +142,10 @@ No existing user is subscribed automatically. `users.notify_replies` remains the
 `PUT /api/pages/subscription` requires login, non-banned state, allowed Origin, and JSON:
 
 ```json
-{"key":"/post","title":"Post title","subscribed":true}
+{"key":"/post","subscribed":true}
 ```
 
-Subscribing may upsert an otherwise empty page after applying the existing key/title validation. Unsubscribing an unknown page is idempotent and returns `subscribed: false`.
+Subscribing requires an existing page and never changes its title, preventing the standalone endpoint from becoming an unbounded page-creation or title-overwrite primitive. Unsubscribing an unknown page is idempotent and returns `subscribed: false`.
 
 `POST /api/comments` replaces its request contract with a required `subscribe_page` boolean. That value is the desired final subscription state. Page upsert, comment insertion, subscription update, recipient resolution, and outbox insertion commit or roll back together.
 
@@ -170,7 +170,7 @@ Unsubscribe tokens become purpose-scoped HMAC tokens:
 - global token: user ID; sets `notify_replies = false`;
 - page token: user ID and page ID; deletes one `page_subscriptions` row.
 
-Both work with the existing sessionless `GET /unsubscribe` and one-click `POST /unsubscribe`. Tokens remain deterministic, unexpired, purpose-separated, and constant-time verified.
+Both work with the existing sessionless `GET /unsubscribe` and one-click `POST /unsubscribe`. Tokens remain deterministic, unexpired, purpose-separated, and constant-time verified. Valid v0.1.2 unscoped tokens remain accepted as global tokens so delivered mail survives the upgrade.
 
 Direct-reply email uses a global token. Page-subscription email uses a page token. Completing a page unsubscribe never changes the global switch or subscriptions for other pages.
 
@@ -202,7 +202,7 @@ The following routes are registered before `Sessions.Middleware` and never read,
 
 - `GET /api/pages/counts`;
 - `GET /api/comments/recent`;
-- `GET /avatar/:user_id`.
+- `GET /avatar/:user_id/:token`.
 
 Counts and recent use an exact-origin public CORS middleware without `Access-Control-Allow-Credentials`. Browser clients call them with `credentials: "omit"`. Responses vary on Origin.
 
@@ -216,7 +216,7 @@ A matching `If-None-Match` returns 304. These routes can be cached by an edge be
 
 ### 6.2 Avatar proxy
 
-All public user projections expose `{PUBLIC_URL}/avatar/{internal_user_id}` as `avatar_url`. The proxy looks up the stored GitHub avatar URL and accepts only:
+All public user projections expose `{PUBLIC_URL}/avatar/{internal_user_id}/{signed_token}` as `avatar_url`. The HMAC capability is bound to one user ID, so sequential IDs alone cannot enumerate OAuth users. The proxy looks up the stored GitHub avatar URL and accepts only:
 
 - `https`;
 - exact hostname `avatars.githubusercontent.com`;

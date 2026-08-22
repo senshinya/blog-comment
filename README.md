@@ -2,7 +2,7 @@
 
 自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁、邮件通知与 giscus 一次性导入均已实现。
 
-设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`、`docs/superpowers/specs/2026-08-21-admin-control-panel-design.md`
+设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`、`docs/superpowers/specs/2026-08-21-admin-control-panel-design.md`、`docs/superpowers/specs/2026-08-22-public-comment-experience-design.md`
 
 ## 本地开发
 
@@ -44,7 +44,7 @@ docker compose --profile app up -d --build
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | 服务、migration、正式导入、rerender 时必填 | PostgreSQL 连接串；`import-giscus --dry-run` 不读取 |
-| `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥 |
+| `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥和公开头像 capability；轮换会使旧头像 URL 失效 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 是 | GitHub OAuth App |
 | `GITHUB_BASE_URL` | 否，默认 `https://github.com` | 测试时可指向伪造服务 |
 | `GITHUB_API_BASE_URL` | 否，默认 `https://api.github.com` | 测试时可指向伪造服务 |
@@ -119,16 +119,37 @@ COOKIE_SECURE=true
 - SMTP 检查失败：检查网络、端口、TLS 策略和认证；健康检查不会产生测试邮件。投递状态不确定时，先查收件端再手工重试 dead 记录。
 - rerender 期间评论写入变慢：这是表锁的预期影响；不要通过杀掉数据库连接强制「完成」。可在面板请求取消，等待整个事务回滚，并在维护窗口重试。
 
+## 公开评论接口
+
+评论线程支持顶层 `asc`/`desc` 排序和定向评论上下文接口，邮件中的
+`#comment-<id>` 不再依赖目标恰好位于第一页。登录用户可以调用服务端 Markdown 预览，
+渲染及消毒结果与实际发布一致；验证错误会单独返回稳定字段名。
+
+`GET /api/pages/counts` 和 `GET /api/comments/recent` 是不读取 session 的公开安全投影，
+带内容 ETag 与 `Cache-Control: public, max-age=30, stale-while-revalidate=60`；跨源前端应
+用 `credentials: "omit"`。公开作者头像统一使用本服务签名 capability 路径
+`/avatar/<user_id>/<token>`，顺序用户 ID 不能单独用于枚举账号；代理只接受
+精确 GitHub HTTPS 头像源、同源重定向、JPEG/PNG/WebP/GIF，最多读取 2 MiB，上游错误
+不会回显。
+
+发表评论请求中的 `subscribe_page` 是必需布尔值，表示事务提交后的单篇讨论订阅状态；
+也可用 `PUT /api/pages/subscription` 单独设置。`notify_replies` 仍是全部用户定向邮件的全局
+总开关。评论目前不支持图片：Markdown 图片会被消毒移除，且没有上传接口；导入的
+giscus 图片原始 Markdown 仍保留，未来可在规则变化后 rerender。
+
+完整请求与响应见 [`docs/api.md`](docs/api.md)。
+
 ## 邮件通知
 
-邮件只在评论创建成功时触发；编辑、删除、reaction 和导入均不发信。一条评论最多产生以下两封邮件，并且只通知直接父评论作者：
+邮件只在评论创建成功时触发；编辑、删除、reaction 和导入均不发信。收件人按固定优先级选择并按 trim 后、大小写不敏感的邮箱去重：
 
 - `owner_new_comment` 发往 `OWNER_EMAIL`，条件是该地址已配置且评论者不是博主。
 - `reply` 发往父评论作者，条件是评论有 `parent_id`、父作者不是评论者本人、父作者有邮箱、已开启 `notify_replies` 且未被封禁。父作者是博主且已配置 `OWNER_EMAIL` 时，由上一封博主通知覆盖，不再重复发送；未配置 `OWNER_EMAIL` 时，博主按普通用户处理。
+- `page_subscription` 发往该页面的其他订阅者；根评论与回复都会触发，要求有邮箱、全局开关已开启且未封禁。已由 owner 或直接回复通知覆盖的同一邮箱不重复发送。
 
 `OWNER_EMAIL` 为空只会关闭 `owner_new_comment`；符合上述条件的普通回复通知仍会发送。SMTP 端口 `465` 使用隐式 TLS，`587` 强制 STARTTLS，其他端口（包括本地 Mailpit 的 `1025`）使用机会式 TLS。
 
-邮件先写入 outbox，再由后台 worker 发送。失败后分别等待 1 分钟、5 分钟、30 分钟和 2 小时重试；第 5 次发送失败后状态变为 `dead`，不再重试。回复通知带有 `/unsubscribe` 退订链接，访问后会关闭该用户的回复通知。
+邮件先写入 outbox，再由后台 worker 发送。失败后分别等待 1 分钟、5 分钟、30 分钟和 2 小时重试；第 5 次发送失败后状态变为 `dead`，不再重试。作用域退订 token 相互隔离：reply 链接关闭全局开关并取消该用户未发的 reply/page 邮件；页面订阅链接只取消这一篇。封禁用户也会关闭并取消用户通知。
 
 本地可启动 Mailpit 接收测试邮件；compose 配置允许 app 使用任意开发凭据完成 SMTP AUTH：
 
@@ -235,7 +256,12 @@ pg_dump --format=custom --file=blog-comment-before-admin.dump "$DATABASE_URL"
 DATABASE_URL="postgres://..." blog-comment migrate
 ```
 
-不要在未完成 migration v3 时启用控制面板流量。回滚应使用已演练的 `pg_restore`/平台快照流程恢复数据库与对应版本应用，不应只替换二进制却保留未确认兼容的 schema。
+不要在未完成 migration v3 时启用控制面板流量。v0.1.3 的 migration v4 会新增
+`page_subscriptions`、outbox 收件用户/订阅页面字段和最近评论索引；已有 reply outbox
+会按子评论的父作者回填收件用户，不会从现有全局通知开关推断任何单篇订阅；v0.1.2
+已经发出的合法全局退订链接仍可使用。升级不改
+已有评论、reaction 或 Markdown。回滚应使用已演练的 `pg_restore`/平台快照流程恢复
+数据库与对应版本应用，不应只替换二进制却保留未确认兼容的 schema。
 
 ### 本地无 Docker 的限制
 

@@ -25,8 +25,8 @@ fetch("https://comments.example.com/api/me", {
 `bc_session` 是 bearer credential，应像密码一样保护，不要写入日志、提交到仓库或
 发送给其他人。
 
-所有 `/api/*` 响应都带 `Cache-Control: no-store`。非安全方法（`POST`、`PUT`、
-`PATCH`、`DELETE`）还必须满足：
+除明确的公开缓存读取接口外，所有 `/api/*` 响应都带 `Cache-Control: no-store`。
+非安全方法（`POST`、`PUT`、`PATCH`、`DELETE`）还必须满足：
 
 - 普通 API 的 `Origin` 必须精确等于 `SITE_ORIGIN` 或 `TRUSTED_SITE_ORIGINS` 中的一项。
 - `/api/admin/*` 的 `Origin` 必须精确等于 `PUBLIC_URL` 或 `SITE_ORIGIN`。
@@ -37,6 +37,16 @@ fetch("https://comments.example.com/api/me", {
 Origin 仅适用于普通评论 API、reaction、评论登录与退出；即使携带站长 Cookie，也不能
 调用或读取 `/api/admin/*`，普通 API 中的 owner 专属分支也会被降级，因此不能删除他人
 评论。站长控制面板通常与服务同源，因此不依赖跨源 CORS。
+
+`GET /api/pages/counts`、`GET /api/comments/recent` 和 `/avatar/:user_id/:token` 在 session
+中间件之前注册，不读取、续期或清理 Cookie。前两个 JSON 接口应使用：
+
+```js
+fetch(url, {credentials: "omit"});
+```
+
+它们只对精确可信 Origin 返回无凭据 CORS，响应带 ETag 与
+`Cache-Control: public, max-age=30, stale-while-revalidate=60`。头像响应缓存一小时。
 
 localhost 跨站连接线上接口时，服务端需要配置：
 
@@ -66,11 +76,15 @@ COOKIE_SECURE=true
 {
   "error": {
     "code": "validation",
-    "message": "body_md: 不能为空",
+    "message": "不能为空",
+    "field": "body_md",
     "request_id": "7b2b64ffb814d4a1"
   }
 }
 ```
+
+只有 `validation` 错误带稳定的 `field`；其他错误省略该字段。客户端不应解析中文
+`message` 来定位表单字段。
 
 | HTTP | `code` | 含义 |
 |---:|---|---|
@@ -110,7 +124,12 @@ COOKIE_SECURE=true
 | GET | `/api/me` | 可选 | 200 |
 | PATCH | `/api/me` | 登录且未封禁 | 200 |
 | GET | `/api/pages/thread` | 可选 | 200 |
+| GET | `/api/pages/thread/focus` | 可选 | 200 |
 | GET | `/api/pages/counts` | 无 | 200 |
+| GET | `/api/comments/recent` | 无 | 200 |
+| GET | `/avatar/:user_id/:token` | 无 | 200 图片 |
+| PUT | `/api/pages/subscription` | 登录且未封禁 | 200 |
+| POST | `/api/comments/preview` | 登录且未封禁 | 200 |
 | POST | `/api/comments` | 登录且未封禁 | 201 |
 | PATCH | `/api/comments/:id` | 作者且未封禁 | 200 |
 | DELETE | `/api/comments/:id` | 作者或站长，且未封禁 | 204 |
@@ -196,9 +215,11 @@ curl -i -X POST 'https://comments.example.com/auth/logout' \
 
 ### `GET|POST /unsubscribe`
 
-邮件中的退订入口，查询参数 `token` 必需。该接口不依赖会话，也不校验 Origin；成功
-后幂等地将对应用户的 `notify_replies` 设为 `false`，返回不可缓存的 HTML 页面。无效
-或被篡改的 token 返回 400 HTML。
+邮件中的作用域退订入口，查询参数 `token` 必需。该接口不依赖会话，也不校验 Origin。
+直接回复邮件使用全局 token：关闭 `notify_replies` 并取消该用户 pending/dead 的 reply
+与页面订阅邮件；页面订阅邮件使用单篇 token：只删除对应页面订阅并取消该页未发邮件。
+两个作用域签名互不替换，操作均幂等并返回不可缓存的 HTML；无效或被篡改的 token
+返回 400 HTML。
 
 ## 当前用户
 
@@ -220,7 +241,7 @@ curl -i -X POST 'https://comments.example.com/auth/logout' \
     "id": 12,
     "login": "octocat",
     "name": "The Octocat",
-    "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+    "avatar_url": "https://comments.example.com/avatar/12/<signed-token>",
     "email": "octocat@example.com"
   },
   "is_owner": false,
@@ -254,10 +275,13 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 | 参数 | 必需 | 说明 |
 |---|---|---|
 | `key` | 是 | 页面 pathname |
+| `order` | 否 | `asc` 或 `desc`，默认 `asc`；可简写为 `order=asc\|desc` 的二选一 |
 | `cursor` | 否 | 响应中的不透明 `next_cursor` |
 | `limit` | 否 | 每页顶层评论数，默认 50，范围 1–100 |
 
-分页只限制顶层评论；每个已选顶层评论的完整回复子树会一起返回。
+分页只限制顶层评论；每个已选顶层评论的完整回复子树会一起返回。`order` 只改变顶层
+评论方向（查询写作 `order=asc|desc`），回复始终按时间升序。cursor 绑定方向且带版本；旧格式、损坏值或跨方向复用
+都会返回 `field: "cursor"` 的 validation。
 
 ```json
 {
@@ -266,7 +290,8 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
     "key": "/posts/hello",
     "title": "Hello",
     "reactions": {"heart": 3},
-    "viewer_reactions": ["heart"]
+    "viewer_reactions": ["heart"],
+    "viewer_subscribed": true
   },
   "comments": [
     {
@@ -277,7 +302,7 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
         "id": 12,
         "login": "octocat",
         "name": "The Octocat",
-        "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+        "avatar_url": "https://comments.example.com/avatar/12/<signed-token>",
         "is_owner": false
       },
       "body_html": "<p>Hello</p>\n",
@@ -309,6 +334,18 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 页面尚不存在时，`page` 和 `next_cursor` 为 `null`，`comments` 为空数组，
 `total_comments` 为 0。
 
+### `GET /api/pages/thread/focus`
+
+邮件深链接中的 `#comment-42` 应由客户端解析后调用：
+
+```http
+GET /api/pages/thread/focus?key=/posts/hello&comment_id=42
+```
+
+接口验证评论属于该页面，沿父链定位顶层评论，并返回包含目标的完整可见子树、当前页面
+评论总数和 `focus_comment_id`。删除后仍有可见后代的占位节点可定位；被裁掉的已删除
+叶子返回 404。客户端渲染响应后再滚动到 `comment-42`，无需扫描普通分页。
+
 ### `GET /api/pages/counts`
 
 同名查询参数 `key` 可重复，至少 1 个、最多 50 个。响应按规范化后的 key 建索引；
@@ -331,6 +368,69 @@ GET /api/pages/counts?key=/posts/hello&key=/posts/other
 }
 ```
 
+该接口不读取会话，响应带内容 ETag 与
+`Cache-Control: public, max-age=30, stale-while-revalidate=60`。客户端必须用
+`credentials: "omit"`；`If-None-Match` 命中返回 304。
+
+### `GET /api/comments/recent`
+
+返回未删除评论，固定按 `(created_at,id)` 倒序。`limit` 默认 20、最大 50；`cursor`
+为仅适用于本接口的不透明版本化游标。
+
+```json
+{
+  "items": [{
+    "id": 42,
+    "parent_id": null,
+    "created_at": "2026-08-22T05:38:25Z",
+    "page": {"key": "/posts/hello", "title": "Hello"},
+    "author": {
+      "id": 12,
+      "login": "octocat",
+      "name": "The Octocat",
+      "avatar_url": "https://comments.example.com/avatar/12/<signed-token>"
+    },
+    "body_html": "<p>Hello</p>\n"
+  }],
+  "next_cursor": null
+}
+```
+
+该安全投影不含邮箱、`body_md`、封禁状态、编辑/删除权限或 viewer reaction，缓存与
+`credentials: "omit"` 规则和 counts 相同。
+
+### `GET /avatar/:user_id/:token`
+
+公开、sessionless 的 GitHub 头像代理。`token` 是绑定单个内部用户 ID 的 HMAC
+capability，客户端只应使用 API 返回的完整 `avatar_url`，裸顺序 ID 或伪造 token 返回
+404 且不接触上游。服务只抓取数据库中的精确
+`https://avatars.githubusercontent.com` URL，不转发 Cookie/Authorization，只允许同源
+重定向，正文最多 2 MiB，且只接受 JPEG、PNG、WebP、GIF。成功响应带内容 ETag 与
+`Cache-Control: public, max-age=3600, stale-while-revalidate=86400`；非法源返回固定 404，
+上游失败返回固定 502，不回显上游正文或错误。
+
+### `PUT /api/pages/subscription`
+
+设置单篇讨论订阅的最终状态：
+
+```json
+{"key":"/posts/hello","subscribed":true}
+```
+
+`subscribed` 必须是布尔值。订阅只操作已有页面，不能创建页面或修改标题；订阅未知页面
+返回 404，取消未知页面幂等返回 `{"subscribed":false}`。订阅状态不要求当前已有邮箱；实际发信仍要求全局
+`notify_replies=true`、有邮箱且未封禁。
+
+### `POST /api/comments/preview`
+
+```json
+{"body_md":"**hello**"}
+```
+
+成功返回 `{"body_html":"<p><strong>hello</strong></p>\n"}`。预览与发布使用同一
+`NormalizeBody`、Markdown 渲染及消毒规则，不写数据库、不创建 outbox，也不消耗
+发表评论额度；独立限速为每用户每分钟 30 次。
+
 ### `POST /api/comments`
 
 ```json
@@ -338,7 +438,8 @@ GET /api/pages/counts?key=/posts/hello&key=/posts/other
   "key": "/posts/hello",
   "title": "Hello",
   "parent_id": null,
-  "body_md": "支持 **Markdown**。"
+  "body_md": "支持 **Markdown**。",
+  "subscribe_page": true
 }
 ```
 
@@ -348,9 +449,13 @@ GET /api/pages/counts?key=/posts/hello&key=/posts/other
 | `title` | 可为空，最多 200 个 Unicode 字符 |
 | `parent_id` | 可空；非空时父评论必须属于同一页面且未删除 |
 | `body_md` | trim 后 1–10000 个 Unicode 字符 |
+| `subscribe_page` | 必需布尔值；作为本次事务提交后的单篇订阅最终状态 |
 
 最大回复深度为 50。每个用户 15 秒内只能创建 1 条评论，滚动 1 小时内最多 20 条；
 统计包含之后被软删除的评论。成功返回 201 和新建的评论对象。
+
+评论目前不支持图片：Markdown 图片会被消毒器移除，也没有上传接口。历史 giscus
+图片的 `body_md` 会保留，未来若放开规则可 rerender，但当前 `body_html` 不显示图片。
 
 ### `PATCH /api/comments/:id`
 
@@ -666,7 +771,7 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
 
 - 完整邮箱精确匹配；其他文本部分匹配收件邮箱，非空时至少 3 个字符。
 - `status`：`pending`、`sent`、`dead`、`cancelled` 或空。
-- `kind`：`owner_new_comment`、`reply` 或空。
+- `kind`：`owner_new_comment`、`reply`、`page_subscription` 或空。
 - 时间边界均包含端点。
 
 ```json

@@ -67,3 +67,32 @@ func TestREADME_AdminControlPanel(t *testing.T) {
 		})
 	}
 }
+
+func TestDocs_PublicCommentExperienceContract(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	require.NoError(t, err)
+	api, err := os.ReadFile("../../docs/api.md")
+	require.NoError(t, err)
+
+	for name, fixture := range map[string]struct {
+		body    string
+		phrases []string
+	}{
+		"README": {string(readme), []string{
+			"单篇讨论订阅", "page_subscription", "作用域退订", "不支持图片",
+			"public, max-age=30, stale-while-revalidate=60", "2 MiB",
+		}},
+		"API": {string(api), []string{
+			"order=asc|desc", "/api/pages/thread/focus", "/api/comments/preview",
+			"/api/comments/recent", "subscribe_page", "viewer_subscribed", `"field": "body_md"`,
+			`credentials: "omit"`, "public, max-age=30, stale-while-revalidate=60",
+			"/avatar/:user_id/:token", "作用域退订", "不支持图片",
+		}},
+	} {
+		for _, phrase := range fixture.phrases {
+			t.Run(name+"/"+phrase, func(t *testing.T) {
+				assert.Contains(t, fixture.body, phrase)
+			})
+		}
+	}
+}
