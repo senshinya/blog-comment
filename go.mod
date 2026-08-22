@@ -1,6 +1,6 @@
 module github.com/senshinya/blog-comment
 
-go 1.25.7
+go 1.25.13
 
 require (
 	github.com/gin-gonic/gin v1.12.0
