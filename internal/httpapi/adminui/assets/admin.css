@@ -220,6 +220,13 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .filter-bar { display: flex; align-items: end; gap: 12px; margin-top: 28px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
 .filter-bar-wide { flex-wrap: wrap; }
 .filter-bar-wide .field-grow { flex-basis: 320px; }
+.filter-bar[data-comment-filter], .filter-bar[data-user-filter], .filter-bar[data-mail-filter] { display: grid; align-items: start; }
+.filter-bar[data-comment-filter] { grid-template-columns: minmax(240px, 2fr) minmax(110px, .65fr) minmax(130px, .9fr) minmax(165px, 1.15fr) minmax(165px, 1.15fr) auto; }
+.filter-bar[data-user-filter] { grid-template-columns: minmax(240px, 1fr) 160px auto; }
+.filter-bar[data-mail-filter] { grid-template-columns: minmax(240px, 2fr) minmax(110px, .75fr) minmax(110px, .75fr) minmax(165px, 1.15fr) minmax(165px, 1.15fr) auto; }
+.filter-bar[data-comment-filter] .field, .filter-bar[data-user-filter] .field, .filter-bar[data-mail-filter] .field { min-width: 0; grid-template-rows: auto minmax(42px, auto) minmax(16px, auto); align-self: start; }
+.filter-bar[data-comment-filter] .field input, .filter-bar[data-comment-filter] .field select, .filter-bar[data-user-filter] .field input, .filter-bar[data-user-filter] .field select, .filter-bar[data-mail-filter] .field input, .filter-bar[data-mail-filter] .field select { min-width: 0; }
+.filter-bar[data-comment-filter] > .button, .filter-bar[data-user-filter] > .button, .filter-bar[data-mail-filter] > .button { align-self: start; margin-top: 22px; }
 .compact-filter { justify-content: flex-start; margin-top: 0; }
 .field { display: grid; min-width: 145px; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 650; }
 .field-grow { flex: 1 1 280px; }
@@ -234,7 +241,7 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .check-field { display: flex; min-height: 40px; align-items: center; gap: 9px; color: var(--muted); font-size: 12px; }
 .check-field input { width: 18px; height: 18px; accent-color: var(--accent); }
 
-.privacy-note { display: flex; align-items: center; gap: 9px; margin: 14px 0 -8px; color: var(--muted); font-size: 11px; }
+.privacy-note { display: flex; align-items: center; gap: 9px; margin: 14px auto -8px; color: var(--muted); font-size: 11px; }
 .privacy-note span { color: var(--accent); font-size: 8px; }
 .record-list { min-height: 100px; border-top: 1px solid var(--line); }
 .record { min-width: 0; padding: 20px 0; border-bottom: 1px solid var(--line); }
@@ -347,6 +354,12 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
   .button-quiet:hover { background: var(--surface); color: var(--ink); }
 }
 
+@media (min-width: 761px) and (max-width: 1400px) {
+  .filter-bar[data-comment-filter], .filter-bar[data-user-filter], .filter-bar[data-mail-filter] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-bar[data-comment-filter] .field-grow, .filter-bar[data-user-filter] .field-grow, .filter-bar[data-mail-filter] .field-grow { grid-column: 1 / -1; }
+  .filter-bar[data-comment-filter] > .button, .filter-bar[data-user-filter] > .button, .filter-bar[data-mail-filter] > .button { width: max-content; }
+}
+
 @media (max-width: 760px) {
   .admin-sidebar { position: sticky; inset: 0 0 auto; width: 100%; height: auto; padding: max(12px, env(safe-area-inset-top)) 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand-lockup { min-height: 40px; }
@@ -368,6 +381,7 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
   .metric-item:nth-child(odd) { padding-left: 0; border-left: 0; }
   .overview-columns, .jobs-layout, .system-summary, .job-composer { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   .filter-bar { align-items: stretch; flex-direction: column; }
+  .filter-bar[data-comment-filter], .filter-bar[data-user-filter], .filter-bar[data-mail-filter] { grid-template-columns: minmax(0, 1fr); }
   .filter-bar .field, .filter-bar .button { width: 100%; }
   .field-grow { flex: none; }
   .filter-bar-wide .field-grow { flex: none; }

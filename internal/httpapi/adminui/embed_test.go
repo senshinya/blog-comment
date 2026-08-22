@@ -421,6 +421,31 @@ func TestAdminOverviewServiceStripSharesCenteredContentGrid(t *testing.T) {
 	assert.Regexp(t, `margin:\s*0\s+auto\s*;`, rule[1], "service summary must keep the same centered inline grid as adjacent overview strips")
 }
 
+func TestAdminSearchFiltersUseStableDesktopGrids(t *testing.T) {
+	body, _, ok := Asset(AssetPath("admin.css"))
+	require.True(t, ok)
+	stylesheet := string(body)
+	assert.Contains(t, stylesheet, `.filter-bar[data-comment-filter], .filter-bar[data-user-filter], .filter-bar[data-mail-filter] { display: grid; align-items: start; }`)
+	for _, selector := range []string{"comment", "user", "mail"} {
+		rule := regexp.MustCompile(`(?s)\.filter-bar\[data-` + selector + `-filter\]\s*\{([^}]*grid-template-columns:[^}]*)\}`).FindStringSubmatch(stylesheet)
+		require.Len(t, rule, 2, "%s filter needs an explicit desktop grid", selector)
+	}
+	assert.Contains(t, stylesheet, `grid-template-rows: auto minmax(42px, auto) minmax(16px, auto);`)
+	assert.Contains(t, stylesheet, `.filter-bar[data-mail-filter] > .button { align-self: start; margin-top: 22px;`)
+	assert.Contains(t, stylesheet, `@media (min-width: 761px) and (max-width: 1400px)`)
+	assert.Contains(t, stylesheet, `.filter-bar[data-mail-filter] { grid-template-columns: repeat(2, minmax(0, 1fr)); }`)
+	assert.Contains(t, stylesheet, `.filter-bar[data-mail-filter] { grid-template-columns: minmax(0, 1fr); }`)
+}
+
+func TestAdminPrivacyNotesShareCenteredContentGrid(t *testing.T) {
+	body, _, ok := Asset(AssetPath("admin.css"))
+	require.True(t, ok)
+	stylesheet := string(body)
+	rule := regexp.MustCompile(`(?s)\.privacy-note\s*\{([^}]*)\}`).FindStringSubmatch(stylesheet)
+	require.Len(t, rule, 2)
+	assert.Regexp(t, `margin:\s*14px\s+auto\s+-8px\s*;`, rule[1], "privacy notes must retain the main content's centered inline margins")
+}
+
 func TestAdminGlobalFocusIndicatorMeetsNonTextContrast(t *testing.T) {
 	body, _, ok := Asset(AssetPath("admin.css"))
 	require.True(t, ok)
