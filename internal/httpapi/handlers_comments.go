@@ -112,6 +112,18 @@ func (h *handlers) getThread(c *gin.Context) {
 	c.JSON(http.StatusOK, view)
 }
 
+// GET /api/pages/viewer-reactions?key=&key=...
+func (h *handlers) getPageViewerReactions(c *gin.Context) {
+	view, err := h.comments.PageViewerReactions(
+		c.Request.Context(), auth.ViewerFrom(c), c.QueryArray("key"),
+	)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
 // GET /api/pages/thread/focus?key=&comment_id=
 func (h *handlers) getFocusedThread(c *gin.Context) {
 	commentID, err := strconv.ParseInt(c.Query("comment_id"), 10, 64)

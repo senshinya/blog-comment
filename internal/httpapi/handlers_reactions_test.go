@@ -35,6 +35,39 @@ func TestReactions_PutDelete(t *testing.T) {
 	assert.Equal(t, 401, w.Code)
 }
 
+func TestPageViewerReactions_BatchAndAnonymousProjection(t *testing.T) {
+	e := newTestEnv(t)
+	_, mine := e.loginAs(8303, "mine")
+	_, other := e.loginAs(8304, "other")
+
+	w := e.do(http.MethodPut, "/api/reactions", map[string]any{
+		"target_type": "page", "key": "/a", "emoji": "heart",
+	}, mine)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = e.do(http.MethodPut, "/api/reactions", map[string]any{
+		"target_type": "page", "key": "/a", "emoji": "eyes",
+	}, other)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = e.do(http.MethodPut, "/api/reactions", map[string]any{
+		"target_type": "page", "key": "/b", "emoji": "laugh",
+	}, other)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = e.do(http.MethodGet, "/api/pages/viewer-reactions?key=/a/&key=/b&key=/missing&key=/a", nil, mine)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	assert.JSONEq(t, `{ "/a": ["heart"], "/b": [], "/missing": [] }`, w.Body.String())
+
+	w = e.do(http.MethodGet, "/api/pages/viewer-reactions?key=/a/&key=/b", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{ "/a": [], "/b": [] }`, w.Body.String())
+
+	w = e.doFrom(http.MethodGet, "/api/pages/viewer-reactions?key=/a", nil, "https://evil.example", mine)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+}
+
 func TestReactions_RateLimited(t *testing.T) {
 	// 固定时钟：不管墙上时间跑多快，60 次之后都不会补回令牌。
 	fixed := time.Unix(1700000000, 0)

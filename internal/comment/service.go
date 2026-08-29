@@ -789,8 +789,7 @@ func (s *Service) Recent(ctx context.Context, rawCursor string, limit int) (*Rec
 	return &RecentView{Items: items, NextCursor: next}, nil
 }
 
-// Counts 批量返回页面的评论数与页面级 reaction 汇总；未知 key 给零值。
-func (s *Service) Counts(ctx context.Context, rawKeys []string) (map[string]CountView, error) {
+func normalizePageKeys(rawKeys []string) ([]string, error) {
 	if len(rawKeys) == 0 {
 		return nil, apperr.Invalid("key", "至少一个")
 	}
@@ -808,6 +807,48 @@ func (s *Service) Counts(ctx context.Context, rawKeys []string) (map[string]Coun
 			seen[k] = true
 			keys = append(keys, k)
 		}
+	}
+	return keys, nil
+}
+
+// PageViewerReactions 批量返回当前用户在页面上点过的 reaction；匿名用户得到空投影。
+func (s *Service) PageViewerReactions(ctx context.Context, v *auth.Viewer, rawKeys []string) (map[string][]string, error) {
+	keys, err := normalizePageKeys(rawKeys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(keys))
+	for _, key := range keys {
+		out[key] = []string{}
+	}
+	if !v.LoggedIn() {
+		return out, nil
+	}
+
+	pages, err := s.store.GetPagesByKeys(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]store.Target, 0, len(pages))
+	for _, page := range pages {
+		targets = append(targets, store.Target{Type: store.TargetPage, ID: page.ID})
+	}
+	mine, err := s.store.ViewerReactions(ctx, v.User.ID, targets)
+	if err != nil {
+		return nil, err
+	}
+	for key, page := range pages {
+		target := store.Target{Type: store.TargetPage, ID: page.ID}
+		out[key] = emptySliceIfNil(mine[target])
+	}
+	return out, nil
+}
+
+// Counts 批量返回页面的评论数与页面级 reaction 汇总；未知 key 给零值。
+func (s *Service) Counts(ctx context.Context, rawKeys []string) (map[string]CountView, error) {
+	keys, err := normalizePageKeys(rawKeys)
+	if err != nil {
+		return nil, err
 	}
 
 	pages, err := s.store.GetPagesByKeys(ctx, keys)

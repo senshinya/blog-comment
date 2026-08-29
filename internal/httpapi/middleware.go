@@ -179,7 +179,7 @@ func isAdminPath(path string) bool {
 
 func isExtraSiteCORSPath(path string) bool {
 	switch path {
-	case "/api/me", "/api/pages/thread", "/api/pages/thread/focus", "/api/pages/counts",
+	case "/api/me", "/api/pages/thread", "/api/pages/thread/focus", "/api/pages/counts", "/api/pages/viewer-reactions",
 		"/api/pages/subscription", "/api/comments", "/api/comments/preview", "/api/reactions",
 		"/auth/github/login", "/auth/logout":
 		return true

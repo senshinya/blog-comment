@@ -870,6 +870,57 @@ func TestThread_DeletedPlaceholderJSON(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"id":%d,"parent_id":null,"depth":0,"deleted":true}`, root.ID), string(raw))
 }
 
+func TestPageViewerReactions_ProjectsCurrentUserByNormalizedKey(t *testing.T) {
+	svc, st := newService(t, nil)
+	ctx := context.Background()
+	mine := mkUser(t, st, 8301)
+	other := mkUser(t, st, 8302)
+	pageA, err := st.UpsertPage(ctx, "/memo-a", "")
+	require.NoError(t, err)
+	pageB, err := st.UpsertPage(ctx, "/memo-b", "")
+	require.NoError(t, err)
+	require.NoError(t, st.AddReaction(ctx, mine.ID, store.Target{Type: store.TargetPage, ID: pageA.ID}, "heart"))
+	require.NoError(t, st.AddReaction(ctx, other.ID, store.Target{Type: store.TargetPage, ID: pageA.ID}, "eyes"))
+	require.NoError(t, st.AddReaction(ctx, other.ID, store.Target{Type: store.TargetPage, ID: pageB.ID}, "laugh"))
+
+	got, err := svc.PageViewerReactions(ctx, viewer(mine), []string{"/memo-a/", "/memo-b", "/missing", "/memo-a"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{
+		"/memo-a":  {"heart"},
+		"/memo-b":  {},
+		"/missing": {},
+	}, got)
+}
+
+func TestPageViewerReactions_AnonymousGetsEmptyProjection(t *testing.T) {
+	svc, _ := newService(t, nil)
+
+	got, err := svc.PageViewerReactions(context.Background(), &auth.Viewer{}, []string{"/memo-a/", "/memo-b"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{
+		"/memo-a": {},
+		"/memo-b": {},
+	}, got)
+}
+
+func TestPageViewerReactions_ValidatesBatch(t *testing.T) {
+	svc, _ := newService(t, nil)
+	ctx := context.Background()
+
+	_, err := svc.PageViewerReactions(ctx, &auth.Viewer{}, nil)
+	var validation *apperr.Validation
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "key", validation.Field)
+
+	many := make([]string, comment.MaxCountKeys+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("/k%d", i)
+	}
+	_, err = svc.PageViewerReactions(ctx, &auth.Viewer{}, many)
+	require.ErrorAs(t, err, &validation)
+	assert.Equal(t, "key", validation.Field)
+}
+
 func TestCounts(t *testing.T) {
 	svc, st := newService(t, nil)
 	ctx := context.Background()

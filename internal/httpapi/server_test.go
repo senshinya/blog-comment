@@ -154,6 +154,7 @@ func TestTrustedSiteOrigin_CoversFocusPreviewAndSubscription(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api/pages/thread/focus?key=/missing&comment_id=1"},
+		{http.MethodGet, "/api/pages/viewer-reactions?key=/missing"},
 		{http.MethodOptions, "/api/pages/subscription"},
 		{http.MethodOptions, "/api/comments/preview"},
 	} {
