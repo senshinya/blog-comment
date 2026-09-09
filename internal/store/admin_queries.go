@@ -55,6 +55,7 @@ type AdminCommentQuery struct {
 	CreatedAfter, CreatedBefore *time.Time
 	BeforeID                    int64
 	Limit                       int
+	offset                      int64
 }
 
 // AdminCommentParentRow 是回复列表所需的有界父评论上下文；不读取 HTML 或邮箱。
@@ -93,10 +94,7 @@ type AdminCommentRow struct {
 
 // QueryAdminComments 按 ID 倒序查询评论。Search 中 SQL 通配符按普通字符处理。
 func (s *Store) QueryAdminComments(ctx context.Context, q AdminCommentQuery) ([]AdminCommentRow, error) {
-	pattern := ""
-	if q.Search != "" {
-		pattern = "%" + escapeLike(q.Search) + "%"
-	}
+	args := append(adminCommentFilterArgs(q), q.Limit, q.offset)
 	rows, err := s.db.Query(ctx, `
 		SELECT c.id, c.parent_id, c.depth, c.body_md, c.created_at, c.edited_at, c.deleted_at,
 		       p.key, p.title, u.id, u.github_id, u.login, u.name, u.avatar_url,
@@ -113,18 +111,29 @@ func (s *Store) QueryAdminComments(ctx context.Context, q AdminCommentQuery) ([]
 		LEFT JOIN users parent_author ON parent_author.id = parent.user_id
 		LEFT JOIN comment_translations t ON t.comment_id = c.id AND c.deleted_at IS NULL
 		  AND t.source_md = c.body_md AND t.source_html = c.body_html
-		WHERE ($1 = '' OR c.body_md ILIKE $1 ESCAPE '\' OR u.login ILIKE $1 ESCAPE '\' OR p.key ILIKE $1 ESCAPE '\')
-		  AND ($2 = '' OR ($2 = 'live' AND c.deleted_at IS NULL) OR ($2 = 'deleted' AND c.deleted_at IS NOT NULL))
-		  AND ($3 = '' OR p.key = $3)
-		  AND ($4::timestamptz IS NULL OR c.created_at >= $4)
-		  AND ($5::timestamptz IS NULL OR c.created_at <= $5)
-		  AND ($6 = 0 OR c.id < $6)
+		`+adminCommentWhere+`
 		ORDER BY c.id DESC
-		LIMIT $7`, pattern, q.State, q.PageKey, q.CreatedAfter, q.CreatedBefore, q.BeforeID, q.Limit)
+		LIMIT $7 OFFSET $8`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return scanAdminComments(rows)
+}
+
+// Count and rows share exactly the same filters in numbered pagination.
+const adminCommentWhere = `WHERE ($1 = '' OR c.body_md ILIKE $1 ESCAPE '\' OR u.login ILIKE $1 ESCAPE '\' OR p.key ILIKE $1 ESCAPE '\')
+ AND ($2 = '' OR ($2 = 'live' AND c.deleted_at IS NULL) OR ($2 = 'deleted' AND c.deleted_at IS NOT NULL))
+ AND ($3 = '' OR p.key = $3)
+ AND ($4::timestamptz IS NULL OR c.created_at >= $4)
+ AND ($5::timestamptz IS NULL OR c.created_at <= $5)
+ AND ($6 = 0 OR c.id < $6)`
+
+func adminCommentFilterArgs(q AdminCommentQuery) []any {
+	pattern := ""
+	if q.Search != "" {
+		pattern = "%" + escapeLike(q.Search) + "%"
+	}
+	return []any{pattern, q.State, q.PageKey, q.CreatedAfter, q.CreatedBefore, q.BeforeID}
 }
 
 func escapeLike(value string) string {

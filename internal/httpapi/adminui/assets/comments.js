@@ -3,7 +3,9 @@ const { element, clear, formatTime, avatar, emptyState, errorMessage, toast, set
 
 const form = document.querySelector("[data-comment-filter]");
 const list = document.querySelector("[data-comment-list]");
-const more = document.querySelector("[data-load-more]");
+const pagination = document.querySelector("[data-comment-pagination]");
+const loadError = document.querySelector("[data-comment-load-error]");
+const resultsTitle = document.querySelector("#comment-results-title");
 const count = document.querySelector("[data-result-count]");
 const editDialog = document.querySelector("[data-comment-edit-dialog]");
 const editForm = document.querySelector("[data-comment-edit-form]");
@@ -12,10 +14,13 @@ const editError = document.querySelector("[data-comment-edit-error]");
 const editCancel = document.querySelector("[data-comment-edit-cancel]");
 const editSave = editForm.querySelector('button[type="submit"]');
 let editingCommentID = null;
-let cursor = 0;
+let currentPage = 1;
+let pageInfo = null;
 let loading = false;
-let appliedFilters = null;
+let appliedFilters = Object.freeze(filterValues());
 let pendingLoad = null;
+let activeLoad = null;
+let loadVersion = 0;
 
 function filterValues() {
   const data = new FormData(form);
@@ -210,46 +215,109 @@ function commentRecord(item) {
   return article;
 }
 
-async function load({ append = false, reuseApplied = false, preparedFilters = null } = {}) {
-  const reuseFilters = (append || reuseApplied) && appliedFilters;
+function renderPagination() {
+  clear(pagination);
+  if (!pageInfo) return;
+  const { page, total_pages: totalPages } = pageInfo;
+  const controls = element("div", "pagination-controls");
+  function pageButton(label, target, disabled, className = "") {
+    const button = element("button", `button button-quiet ${className}`, label);
+    button.type = "button";
+    button.disabled = loading || disabled;
+    button.addEventListener("click", () => load({ page: target, reuseApplied: true, navigate: true }));
+    return button;
+  }
+  const previous = pageButton("上一页", page - 1, page <= 1 || !totalPages, "pagination-previous");
+  const next = pageButton("下一页", page + 1, page >= totalPages, "pagination-next");
+  const pages = element("div", "pagination-pages");
+  const visible = new Set();
+  if (totalPages <= 7) {
+    for (let number = 1; number <= totalPages; number++) visible.add(number);
+  } else {
+    visible.add(1);
+    const start = page <= 4 ? 2 : page >= totalPages - 3 ? totalPages - 4 : page - 1;
+    const end = page <= 4 ? 5 : page >= totalPages - 3 ? totalPages - 1 : page + 1;
+    for (let number = start; number <= end; number++) visible.add(number);
+    visible.add(totalPages);
+  }
+  let last = 0;
+  for (const number of visible) {
+    if (last && number > last + 1) {
+      const ellipsis = element("span", "pagination-ellipsis", "…");
+      ellipsis.setAttribute("aria-hidden", "true");
+      pages.append(ellipsis);
+    }
+    const button = pageButton(String(number), number, number === page, "pagination-page");
+    button.setAttribute("aria-label", `第 ${number} 页`);
+    if (number === page) button.setAttribute("aria-current", "page");
+    pages.append(button);
+    last = number;
+  }
+  if (!totalPages) pages.append(element("span", "pagination-empty", "暂无分页"));
+  controls.append(previous, pages, next);
+  pagination.append(controls);
+}
+
+async function load({ page = 1, reuseApplied = false, preparedFilters = null, navigate = false } = {}) {
+  const reuseFilters = reuseApplied && appliedFilters;
   const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());
   if (!preparedFilters && !reuseFilters && !validate(filters)) return;
+  const request = { page, preparedFilters: Object.freeze({ ...filters }), navigate };
+  const version = ++loadVersion;
   if (loading) {
-    if (!append) pendingLoad = { reuseApplied, preparedFilters: filters };
+    pendingLoad = request;
     return;
   }
-  if (!append) { cursor = 0; more.hidden = true; count.textContent = ""; }
-  if (!append && !reuseApplied) appliedFilters = Object.freeze({ ...filters });
-  const query = { ...filters, before_id: cursor, limit: 50 };
   loading = true;
+  activeLoad = request;
+  loadError.hidden = true;
   list.setAttribute("aria-busy", "true");
-  setBusy(append ? more : form.querySelector('button[type="submit"]'), true, append ? "加载中…" : "搜索中…");
-  if (!append) {
-    clear(list);
-    list.append(element("div", "loading-row", "正在读取评论…"));
-  }
+  // Search remains available so a newer filter submission can supersede this request.
+  form.querySelector('button[type="submit"]').setAttribute("aria-busy", "true");
+  renderPagination();
   try {
-    const page = await api("/api/admin/comments/query", { method: "POST", body: query });
-    if (!append) clear(list);
-    for (const item of page.items || []) list.append(commentRecord(item));
-    if (!append && !(page.items || []).length) list.append(emptyState("没有匹配评论", "调整搜索词或状态后再试。"));
-    cursor = page.next_before_id || 0;
-    more.hidden = !cursor;
-    count.textContent = append ? `已加载 ${list.querySelectorAll(".record").length} 条` : `${(page.items || []).length} 条`;
-  } catch (error) {
-    if (!append) {
-      clear(list);
-      list.append(emptyState("无法读取评论", errorMessage(error)));
+    const result = await api("/api/admin/comments/query", { method: "POST", body: { ...filters, page, limit: 50 } });
+    if (version !== loadVersion) return;
+    const records = (result.items || []).map(commentRecord);
+    if (!records.length) records.push(emptyState("没有匹配评论", "调整搜索词或状态后再试。"));
+    list.replaceChildren(...records);
+    appliedFilters = request.preparedFilters;
+    pageInfo = result.pagination;
+    currentPage = pageInfo.page;
+    count.textContent = pageInfo.total_pages
+      ? `共 ${pageInfo.total} 条 · 第 ${currentPage} / ${pageInfo.total_pages} 页`
+      : "共 0 条 · 0 页";
+    if (navigate) {
+      resultsTitle.focus({ preventScroll: true });
+      resultsTitle.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
     }
+  } catch (error) {
+    if (version !== loadVersion) return;
+    clear(loadError);
+    loadError.append(element("span", "", `${errorMessage(error)}${pageInfo ? " 当前仍显示上次成功读取的结果。" : ""}`));
+    const retry = element("button", "button button-quiet", "重试");
+    retry.type = "button";
+    retry.addEventListener("click", () => load(request));
+    loadError.append(retry);
+    loadError.hidden = false;
+    if (navigate) retry.focus();
+    if (!pageInfo) clear(list);
     toast(errorMessage(error), "danger");
   } finally {
     loading = false;
+    activeLoad = null;
     list.removeAttribute("aria-busy");
-    setBusy(append ? more : form.querySelector('button[type="submit"]'), false);
+    form.querySelector('button[type="submit"]').removeAttribute("aria-busy");
+    renderPagination();
     const next = pendingLoad;
     pendingLoad = null;
     if (next) void load(next);
   }
+}
+
+function reloadAfterMutation() {
+  // Refresh the newest intent after a write, even if its query began before the write completed.
+  return load(loading ? pendingLoad || activeLoad : { page: currentPage, reuseApplied: true });
 }
 
 function openCommentEditor(item) {
@@ -286,7 +354,7 @@ editForm.addEventListener("submit", async (event) => {
     await api(`/api/admin/comments/${id}`, { method: "PATCH", body: { body_md: body } });
     editDialog.close();
     toast("评论已更新", "success");
-    await load({ reuseApplied: true });
+    await reloadAfterMutation();
     (list.querySelector(`[data-comment-edit="${id}"]`) || form.querySelector('button[type="submit"]')).focus();
   } catch (error) {
     editError.textContent = errorMessage(error);
@@ -299,7 +367,6 @@ editForm.addEventListener("submit", async (event) => {
 });
 
 form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
-more.addEventListener("click", () => load({ append: true }));
 list.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-comment-action]");
   if (!button) return;
@@ -316,12 +383,12 @@ list.addEventListener("click", async (event) => {
   try {
     await api(`/api/admin/comments/${id}${restoring ? "/restore" : ""}`, { method: restoring ? "POST" : "DELETE" });
     toast(restoring ? "评论已恢复" : "评论已删除", "success");
-    await load({ reuseApplied: true });
+    await reloadAfterMutation();
   } catch (error) {
     toast(errorMessage(error), "danger");
   } finally {
     setBusy(button, false);
   }
 });
-document.querySelector("[data-refresh]")?.addEventListener("click", () => load());
+document.querySelector("[data-refresh]")?.addEventListener("click", () => load({ page: currentPage, reuseApplied: true }));
 load();

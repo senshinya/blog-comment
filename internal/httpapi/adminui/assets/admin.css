@@ -456,3 +456,25 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Numbered comment pages use the same quiet controls as the record actions. */
+.comment-pagination { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
+.comment-pagination:empty { display: none; }
+.pagination-controls, .pagination-pages { display: flex; align-items: center; gap: 4px; }
+.pagination-controls { justify-content: space-between; gap: 16px; }
+.pagination-pages { justify-content: center; flex-wrap: wrap; }
+.pagination-page { min-width: 36px; padding-inline: 8px; font-variant-numeric: tabular-nums; }
+.pagination-page[aria-current="page"] { background: var(--ink); color: var(--surface); opacity: 1; }
+.pagination-ellipsis { width: 24px; text-align: center; color: var(--muted); }
+.pagination-empty { color: var(--muted); font-size: 13px; }
+.pagination-previous, .pagination-next { flex-shrink: 0; }
+.comment-load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; color: var(--danger); font-size: 13px; }
+.comment-load-error .button { flex-shrink: 0; }
+#comment-results-title { scroll-margin-top: 24px; }
+@media (max-width: 600px) {
+  .pagination-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .pagination-pages { grid-column: 1 / -1; grid-row: 1; }
+  .pagination-previous { justify-self: start; }
+  .pagination-next { justify-self: end; }
+  [data-admin-page="comments"] .section-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+}

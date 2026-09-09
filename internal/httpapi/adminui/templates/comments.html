@@ -15,9 +15,10 @@
         <button class="button button-primary" type="submit">搜索</button>
       </form>
       <section class="section-block page-enter" aria-labelledby="comment-results-title">
-        <div class="section-heading"><div><p class="eyebrow">最新优先</p><h2 id="comment-results-title">评论记录</h2></div><span class="result-count" data-result-count></span></div>
+        <div class="section-heading"><div><p class="eyebrow">最新优先</p><h2 id="comment-results-title" tabindex="-1">评论记录</h2></div><span class="result-count" data-result-count role="status"></span></div>
+        <div class="comment-load-error" data-comment-load-error role="alert" hidden></div>
         <div class="record-list" data-comment-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取评论…</div></div>
-        <button class="button button-quiet load-more" type="button" data-load-more hidden>加载更多</button>
+        <nav class="comment-pagination" data-comment-pagination aria-label="评论分页"></nav>
       </section>
       <dialog class="confirm-dialog comment-edit-dialog" data-comment-edit-dialog aria-labelledby="comment-edit-title" aria-describedby="comment-edit-description">
         <form method="post" data-comment-edit-form novalidate>

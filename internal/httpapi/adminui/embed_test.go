@@ -265,26 +265,32 @@ func TestAdminUIUsesAllAvailableOperationalContextWithoutInventingFields(t *test
 	}
 }
 
-func TestAdminCommentsPaginationUsesAppliedFilterSnapshot(t *testing.T) {
+func TestAdminCommentsNumberedPaginationUsesAppliedFilterSnapshot(t *testing.T) {
 	body, _, ok := Asset(AssetPath("comments.js"))
 	require.True(t, ok)
 	script := string(body)
 	for _, fragment := range []string{
-		"let appliedFilters = null;",
-		"const reuseFilters = (append || reuseApplied) && appliedFilters;",
+		"let appliedFilters = Object.freeze(filterValues());",
+		"const reuseFilters = reuseApplied && appliedFilters;",
 		"const filters = preparedFilters || (reuseFilters ? appliedFilters : filterValues());",
 		"if (!preparedFilters && !reuseFilters && !validate(filters)) return;",
-		"appliedFilters = Object.freeze({ ...filters });",
-		"await load({ reuseApplied: true });",
+		"preparedFilters: Object.freeze({ ...filters })",
+		"appliedFilters = request.preparedFilters;",
+		"body: { ...filters, page, limit: 50 }",
+		"list.replaceChildren(...records);",
+		"const version = ++loadVersion;",
+		"pendingLoad = request;",
+		"if (version !== loadVersion) return;",
+		`button.setAttribute("aria-current", "page")`,
 	} {
 		assert.Contains(t, script, fragment)
 	}
-	assert.NotContains(t, script, "event.preventDefault(); cursor = 0; load();")
-	assert.NotContains(t, script, "() => { cursor = 0; load(); }")
+	assert.NotContains(t, script, "before_id")
+	assert.NotContains(t, script, "data-load-more")
 }
 
 func TestAdminListModulesUseAtomicAppliedFilterSnapshots(t *testing.T) {
-	for _, name := range []string{"comments.js", "users.js", "mail.js", "jobs.js"} {
+	for _, name := range []string{"users.js", "mail.js", "jobs.js"} {
 		body, _, ok := Asset(AssetPath(name))
 		require.True(t, ok, name)
 		script := string(body)
@@ -316,7 +322,7 @@ func TestAdminListModulesUseAtomicAppliedFilterSnapshots(t *testing.T) {
 }
 
 func TestAdminNewListQueryClearsStaleResultCount(t *testing.T) {
-	for _, name := range []string{"comments.js", "users.js", "mail.js"} {
+	for _, name := range []string{"users.js", "mail.js"} {
 		body, _, ok := Asset(AssetPath(name))
 		require.True(t, ok, name)
 		assert.Contains(t, string(body), `if (!append) { cursor = 0; more.hidden = true; count.textContent = ""; }`, name)
@@ -324,7 +330,7 @@ func TestAdminNewListQueryClearsStaleResultCount(t *testing.T) {
 }
 
 func TestAdminListModulesQueueLatestNonAppendIntentDuringAppend(t *testing.T) {
-	for _, name := range []string{"comments.js", "users.js", "mail.js", "jobs.js"} {
+	for _, name := range []string{"users.js", "mail.js", "jobs.js"} {
 		body, _, ok := Asset(AssetPath(name))
 		require.True(t, ok, name)
 		script := string(body)

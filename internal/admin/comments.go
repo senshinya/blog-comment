@@ -25,6 +25,7 @@ type CommentQuery struct {
 	CreatedBefore *time.Time `json:"created_before"`
 	BeforeID      int64      `json:"before_id"`
 	Limit         int        `json:"limit"`
+	Page          *int64     `json:"page,omitempty"`
 }
 
 type CommentAuthor struct {
@@ -73,8 +74,16 @@ type CommentParentContext struct {
 }
 
 type CommentPage struct {
-	Items        []CommentEntry `json:"items"`
-	NextBeforeID int64          `json:"next_before_id,omitempty"`
+	Items        []CommentEntry     `json:"items"`
+	NextBeforeID int64              `json:"next_before_id,omitempty"`
+	Pagination   *CommentPagination `json:"pagination,omitempty"`
+}
+
+type CommentPagination struct {
+	Page       int64 `json:"page"`
+	PageSize   int   `json:"page_size"`
+	Total      int64 `json:"total"`
+	TotalPages int64 `json:"total_pages"`
 }
 
 func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQuery) (*CommentPage, error) {
@@ -100,17 +109,40 @@ func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQ
 	if query.Limit < 0 {
 		return nil, apperr.Invalid("limit", "不能为负数")
 	}
+	if query.Page != nil {
+		if *query.Page < 1 {
+			return nil, apperr.Invalid("page", "必须是正整数")
+		}
+		if query.BeforeID != 0 {
+			return nil, apperr.Invalid("before_id", "不能与 page 同时使用")
+		}
+	}
 	limit := query.Limit
 	if limit == 0 {
 		limit = defaultQueryLimit
 	} else if limit > maxQueryLimit {
 		limit = maxQueryLimit
 	}
-	rows, err := s.Store.QueryAdminComments(ctx, store.AdminCommentQuery{
+	storeQuery := store.AdminCommentQuery{
 		Search: query.Search, State: query.State, PageKey: query.PageKey,
 		CreatedAfter: query.CreatedAfter, CreatedBefore: query.CreatedBefore,
 		BeforeID: query.BeforeID, Limit: limit + 1,
-	})
+	}
+	if query.Page != nil {
+		storeQuery.Limit = limit
+		result, err := s.Store.QueryAdminCommentsPage(ctx, storeQuery, *query.Page)
+		if err != nil {
+			return nil, err
+		}
+		page := &CommentPage{Items: make([]CommentEntry, len(result.Rows)), Pagination: &CommentPagination{
+			Page: result.Page, PageSize: limit, Total: result.Total, TotalPages: result.TotalPages,
+		}}
+		for i, row := range result.Rows {
+			page.Items[i] = commentEntry(row)
+		}
+		return page, nil
+	}
+	rows, err := s.Store.QueryAdminComments(ctx, storeQuery)
 	if err != nil {
 		return nil, err
 	}

@@ -99,9 +99,10 @@ COOKIE_SECURE=true
 
 ### 分页
 
-评论线程使用不透明字符串 `cursor`。管理列表使用倒序 ID 游标：首次请求传
+评论线程使用不透明字符串 `cursor`。管理列表默认使用倒序 ID 游标：首次请求传
 `before_id: 0`，后续请求原样传回响应中的 `next_before_id`。管理列表默认返回 50
-条，最多 100 条。
+条，最多 100 条。管理评论查询还支持 `page` 页码模式，供网页分页器直接跳页；
+其响应提供总条数和总页数，与游标模式二选一。
 
 ## 路由总览
 
@@ -681,6 +682,8 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
 
 #### `POST /api/admin/comments/query`
 
+管理网页使用页码模式，每页 50 条；以下示例请求第一页：
+
 ```json
 {
   "search": "hello",
@@ -688,7 +691,7 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
   "page_key": "/posts/hello",
   "created_after": "2026-08-01T00:00:00Z",
   "created_before": "2026-08-31T23:59:59Z",
-  "before_id": 0,
+  "page": 1,
   "limit": 50
 }
 ```
@@ -698,6 +701,25 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
 - `state` 可为 `live`、`deleted` 或空。
 - 时间边界均包含端点，且开始时间不能晚于结束时间。
 - `page_key` 非空时精确匹配。
+- `page`：可选正整数。提供时按 ID 倒序返回指定页，`before_id` 必须省略或为 0；
+  同时提供非零游标返回 400 validation。超出末页时返回实际最后一页，避免删除后停留在空页。
+- `limit`：每页条数，省略或为 0 时使用 50，大于 100 时按 100；负数返回 400。
+- 省略 `page`（或传 `null`）保留原有 `before_id` 游标模式，继续返回 `next_before_id`。
+
+页码模式响应额外包含 `pagination`，不返回 `next_before_id`：
+
+```json
+{
+  "items": [],
+  "pagination": {"page": 1, "page_size": 50, "total": 0, "total_pages": 0}
+}
+```
+
+`total` 为当前筛选条件下的评论总数，`total_pages` 为按 `page_size` 计算的总页数，
+`page` 为实际返回页。无匹配评论时固定 `page: 1`、`total_pages: 0`、`items: []`。
+计数和本页内容使用同一个只读数据库快照；每次翻页重新读取，期间新增、删除或修改
+筛选相关内容可能改变总数与页面分布。网页搜索从第一页开始，刷新、编辑和删除后保留
+当前已应用的筛选条件与页码；翻页失败保留原页面，允许重试。
 
 响应的 `items` 包含原始 `body_md`、页面、作者、可选的父评论上下文，以及各语言版本。
 不返回用户邮箱；HTML 只存在于可用版本的 `translations[].body_html`：
@@ -737,7 +759,8 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
         "deleted_at": null
       }
     }
-  ]
+  ],
+  "pagination": {"page": 1, "page_size": 50, "total": 1, "total_pages": 1}
 }
 ```
 
