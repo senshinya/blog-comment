@@ -215,6 +215,15 @@ func (s *Store) UpdateCommentBody(ctx context.Context, id int64, bodyMD, bodyHTM
 		RETURNING `+commentCols("comments"), id, bodyMD, bodyHTML))
 }
 
+// UpdateAdminCommentBody also permits editing soft-deleted comments without restoring them.
+// Callers must authorize the owner and include the edit in an audited transaction.
+func (s *Store) UpdateAdminCommentBody(ctx context.Context, id int64, bodyMD, bodyHTML string) (*Comment, error) {
+	return scanComment(s.db.QueryRow(ctx, `
+		UPDATE comments SET body_md = $2, body_html = $3, edited_at = now()
+		WHERE id = $1
+		RETURNING `+commentCols("comments"), id, bodyMD, bodyHTML))
+}
+
 func (s *Store) SoftDeleteComment(ctx context.Context, id int64) error {
 	tag, err := s.db.Exec(ctx, `UPDATE comments SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, id)
 	if err != nil {

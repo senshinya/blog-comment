@@ -255,10 +255,16 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .record-avatar img, .record-avatar .avatar-fallback { width: 40px; height: 40px; }
 .comment-body { margin: 16px 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink); font-size: 14px; line-height: 1.65; }
 .record-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--muted); font-size: 11px; }
+.parent-context { margin: 16px 0; border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: 12px 14px; background: var(--surface-muted); }
+.parent-context .record-meta { gap: 6px 12px; overflow-wrap: anywhere; }
+.parent-context .record-meta strong { color: var(--accent); }
+.parent-context .comment-body { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
 .record-page { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-underline-offset: 3px; }
 .record-actions { flex-wrap: wrap; margin-top: 15px; }
 .record-actions:only-child { margin-top: 0; }
 .record-actions .button { margin-left: auto; }
+.comment-record .record-actions { justify-content: flex-end; gap: 8px; }
+.comment-record .record-actions .button { margin-left: 0; }
 .result-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .load-more { width: 100%; margin-top: 10px; }
 .email-value { min-width: 0; max-width: min(42vw, 560px); overflow-wrap: anywhere; font-size: 13px; font-weight: 620; }
@@ -289,6 +295,9 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .confirm-dialog p:not(.eyebrow) { margin: 12px 0 20px; color: var(--muted); }
 .confirm-dialog .field { margin-top: 18px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.comment-edit-dialog { width: min(calc(100% - 32px), 680px); }
+.comment-edit-dialog textarea { min-height: 180px; max-height: 45vh; resize: vertical; line-height: 1.65; }
+.comment-edit-hint { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; }
 .toast { position: fixed; right: 24px; bottom: max(24px, env(safe-area-inset-bottom)); z-index: 80; max-width: min(420px, calc(100% - 32px)); border-radius: var(--radius-md); padding: 12px 15px; background: var(--ink); color: var(--surface); box-shadow: 0 12px 36px rgb(32 27 21 / 20%); font-size: 12px; }
 .toast[data-tone="danger"] { background: var(--danger-solid); color: oklch(98% .003 28); }
 .toast[data-tone="success"] { background: var(--accent-solid); color: oklch(98% .005 174); }

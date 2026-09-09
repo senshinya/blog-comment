@@ -19,6 +19,19 @@
         <div class="record-list" data-comment-list aria-live="polite" aria-busy="true"><div class="loading-row">正在读取评论…</div></div>
         <button class="button button-quiet load-more" type="button" data-load-more hidden>加载更多</button>
       </section>
+      <dialog class="confirm-dialog comment-edit-dialog" data-comment-edit-dialog aria-labelledby="comment-edit-title" aria-describedby="comment-edit-description">
+        <form method="post" data-comment-edit-form novalidate>
+          <h2 id="comment-edit-title">编辑评论</h2>
+          <p id="comment-edit-description" data-comment-edit-description></p>
+          <label class="field"><span>评论内容（Markdown）</span><textarea name="body_md" rows="10" aria-describedby="comment-edit-hint comment-edit-error" required></textarea></label>
+          <small id="comment-edit-hint" class="comment-edit-hint">最多 10,000 字符。保存后立即更新，不发送通知邮件。</small>
+          <div id="comment-edit-error" class="field-error" data-comment-edit-error role="alert"></div>
+          <div class="dialog-actions">
+            <button class="button button-quiet" type="button" data-comment-edit-cancel>取消</button>
+            <button class="button button-primary" type="submit">保存修改</button>
+          </div>
+        </form>
+      </dialog>
       {{template "admin-footer" .}}{{template "confirm-dialog" .}}
     </main>
   </div>

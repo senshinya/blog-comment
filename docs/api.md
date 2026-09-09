@@ -145,6 +145,7 @@ COOKIE_SECURE=true
 | GET | `/api/admin/overview` | 200 |
 | POST | `/api/admin/audit/query` | 200 |
 | POST | `/api/admin/comments/query` | 200 |
+| PATCH | `/api/admin/comments/:id` | 204 |
 | DELETE | `/api/admin/comments/:id` | 204 |
 | POST | `/api/admin/comments/:id/restore` | 204 |
 | POST | `/api/admin/users/query` | 200 |
@@ -459,7 +460,8 @@ capability，客户端只应使用 API 返回的完整 `avatar_url`，裸顺序 
 
 ### `PATCH /api/comments/:id`
 
-仅评论作者可以编辑，站长不能代替作者编辑。
+此公开接口仅允许评论作者编辑。站长编辑其他作者的评论须使用管理接口
+`PATCH /api/admin/comments/:id`。
 
 ```json
 {
@@ -670,6 +672,20 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
   ]
 }
 ```
+
+#### `PATCH /api/admin/comments/:id`
+
+站长可以编辑任意作者的评论，包括已软删除的评论。请求体：
+
+```json
+{"body_md": "修改后的 **Markdown** 正文"}
+```
+
+正文去除首尾空白后须为 1–10,000 个 Unicode 字符，使用与普通评论相同的 Markdown
+渲染和消毒规则。成功返回 204，同时更新 `body_md`、`body_html` 和 `edited_at`；
+作者、创建时间、回复关系及删除状态保持原值。不存在返回 404，非法正文返回 400。
+编辑与 `comment.edit` 审计记录在同一事务提交，审计不记录正文，不创建通知邮件。
+管理面板每条评论的「编辑」按钮提供 Markdown 编辑、保存和取消，保存失败保留草稿。
 
 #### `DELETE /api/admin/comments/:id`
 

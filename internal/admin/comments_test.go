@@ -26,6 +26,43 @@ func TestAdminCommentMethodsRequireOwnerBeforeValidationOrStore(t *testing.T) {
 	assert.ErrorIs(t, err, apperr.ErrForbidden)
 	assert.ErrorIs(t, svc.DeleteComment(context.Background(), actor, 1, "request-1"), apperr.ErrForbidden)
 	assert.ErrorIs(t, svc.RestoreComment(context.Background(), actor, 1, "request-1"), apperr.ErrForbidden)
+	assert.ErrorIs(t, svc.EditComment(context.Background(), actor, 1, "body", "request-1"), apperr.ErrForbidden)
+}
+
+func TestAdminEditRollsBackWhenAuditInsertFails(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	user := serviceUser(t, st, 2000, "author")
+	page, err := st.UpsertPage(ctx, "/edit-rollback", "Rollback")
+	require.NoError(t, err)
+	comment, err := st.InsertComment(ctx, store.InsertCommentParams{PageID: page.ID, UserID: user.ID, BodyMD: "original", BodyHTML: "original html"})
+	require.NoError(t, err)
+	svc := &admin.Service{Store: st}
+	err = svc.EditComment(ctx, admin.Actor{UserID: user.ID + 9999, Owner: true}, comment.ID, "changed", "req-edit-rollback")
+	require.Error(t, err)
+	stored, err := st.GetComment(ctx, comment.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "original", stored.BodyMD)
+	assert.Equal(t, "original html", stored.BodyHTML)
+	assert.Nil(t, stored.EditedAt)
+}
+
+func TestAdminEditValidatesBeforeStore(t *testing.T) {
+	svc := &admin.Service{}
+	actor := admin.Actor{UserID: 1, Owner: true}
+	for _, tc := range []struct {
+		id            int64
+		body, request string
+	}{
+		{0, "body", "req-edit"},
+		{1, "body", ""},
+		{1, "body", "unsafe request"},
+		{1, "   ", "req-edit"},
+		{1, strings.Repeat("字", 10001), "req-edit"},
+	} {
+		var validation *apperr.Validation
+		assert.ErrorAs(t, svc.EditComment(context.Background(), actor, tc.id, tc.body, tc.request), &validation)
+	}
 }
 
 func TestAdminQueryCommentsProjectsParentContextAndInclusiveTimeFilter(t *testing.T) {

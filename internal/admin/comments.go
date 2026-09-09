@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/senshinya/blog-comment/internal/apperr"
+	"github.com/senshinya/blog-comment/internal/comment"
+	"github.com/senshinya/blog-comment/internal/markdown"
 	"github.com/senshinya/blog-comment/internal/store"
 )
 
@@ -113,6 +116,37 @@ func (s *Service) QueryComments(ctx context.Context, actor Actor, query CommentQ
 		page.NextBeforeID = page.Items[len(page.Items)-1].ID
 	}
 	return page, nil
+}
+
+// EditComment edits any author's comment without changing its visibility or sending mail.
+func (s *Service) EditComment(ctx context.Context, actor Actor, commentID int64, bodyMD, requestID string) error {
+	if err := actor.requireOwner(); err != nil {
+		return err
+	}
+	if commentID <= 0 {
+		return apperr.Invalid("id", "必须是正整数")
+	}
+	if safeRequestID(requestID) == "" {
+		return apperr.Invalid("request_id", "格式不正确")
+	}
+	body, err := comment.NormalizeBody(bodyMD)
+	if err != nil {
+		return err
+	}
+	html, err := markdown.Render(body)
+	if err != nil {
+		return fmt.Errorf("渲染 Markdown: %w", err)
+	}
+	resourceID := strconv.FormatInt(commentID, 10)
+	return s.Store.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.UpdateAdminCommentBody(ctx, commentID, body, html); err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, store.AdminAudit{
+			ActorUserID: actor.UserID, Action: "comment.edit", ResourceType: "comment", ResourceID: &resourceID,
+			Outcome: "succeeded", RequestID: requestID,
+		})
+	})
 }
 
 func (s *Service) DeleteComment(ctx context.Context, actor Actor, commentID int64, requestID string) error {

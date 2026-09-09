@@ -5,6 +5,13 @@ const form = document.querySelector("[data-comment-filter]");
 const list = document.querySelector("[data-comment-list]");
 const more = document.querySelector("[data-load-more]");
 const count = document.querySelector("[data-result-count]");
+const editDialog = document.querySelector("[data-comment-edit-dialog]");
+const editForm = document.querySelector("[data-comment-edit-form]");
+const editBody = editForm.elements.body_md;
+const editError = document.querySelector("[data-comment-edit-error]");
+const editCancel = document.querySelector("[data-comment-edit-cancel]");
+const editSave = editForm.querySelector('button[type="submit"]');
+let editingCommentID = null;
 let cursor = 0;
 let loading = false;
 let appliedFilters = null;
@@ -90,13 +97,18 @@ function commentRecord(item) {
   const meta = element("div", "record-meta");
   meta.append(pageLink(item.page_key, item.page_title), element("span", "mono", `#${item.id}`), element("time", "mono", formatTime(item.created_at)));
   if (item.parent_id) meta.append(element("span", "", `回复 #${item.parent_id}`));
+  if (item.edited_at) meta.append(element("time", "mono", `已编辑 ${formatTime(item.edited_at)}`));
   const actions = element("div", "record-actions");
+  const edit = element("button", "button button-quiet", "编辑");
+  edit.type = "button";
+  edit.dataset.commentEdit = String(item.id);
+  edit.addEventListener("click", () => openCommentEditor(item));
   const action = element("button", item.deleted_at ? "button button-quiet" : "button button-danger", item.deleted_at ? "恢复" : "删除");
   action.type = "button";
   action.dataset.commentAction = item.deleted_at ? "restore" : "delete";
   action.dataset.commentId = String(item.id);
   action.dataset.commentAuthor = item.author.login;
-  actions.append(action);
+  actions.append(edit, action);
   if (item.parent) {
     const parent = element("aside", "parent-context");
     parent.setAttribute("aria-label", "父评论上下文");
@@ -158,6 +170,52 @@ async function load({ append = false, reuseApplied = false, preparedFilters = nu
     if (next) void load(next);
   }
 }
+
+function openCommentEditor(item) {
+  editingCommentID = item.id;
+  editBody.value = item.body_md;
+  editBody.removeAttribute("aria-invalid");
+  editError.textContent = "";
+  editDialog.querySelector("[data-comment-edit-description]").textContent =
+    `评论 #${item.id} · ${item.author.name || item.author.login}${item.deleted_at ? " · 已删除，保存后仍保持删除状态" : ""}`;
+  editDialog.showModal();
+  editBody.focus();
+}
+
+editCancel.addEventListener("click", () => editDialog.close());
+editDialog.addEventListener("cancel", (event) => { if (editSave.disabled) event.preventDefault(); });
+editForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (editSave.disabled) return;
+  const body = editBody.value.trim();
+  const length = Array.from(body).length;
+  editError.textContent = "";
+  editBody.removeAttribute("aria-invalid");
+  if (length === 0 || length > 10000) {
+    editError.textContent = length === 0 ? "评论内容不能为空" : "评论内容不能超过 10,000 字符";
+    editBody.setAttribute("aria-invalid", "true");
+    editBody.focus();
+    return;
+  }
+  const id = editingCommentID;
+  setBusy(editSave, true, "保存中…");
+  editCancel.disabled = true;
+  editBody.disabled = true;
+  try {
+    await api(`/api/admin/comments/${id}`, { method: "PATCH", body: { body_md: body } });
+    editDialog.close();
+    toast("评论已更新", "success");
+    await load({ reuseApplied: true });
+    (list.querySelector(`[data-comment-edit="${id}"]`) || form.querySelector('button[type="submit"]')).focus();
+  } catch (error) {
+    editError.textContent = errorMessage(error);
+  } finally {
+    setBusy(editSave, false);
+    editCancel.disabled = false;
+    editBody.disabled = false;
+    if (editDialog.open) editBody.focus();
+  }
+});
 
 form.addEventListener("submit", (event) => { event.preventDefault(); load(); });
 more.addEventListener("click", () => load({ append: true }));

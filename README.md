@@ -95,6 +95,7 @@ COOKIE_SECURE=true
 - 用户和邮件页面允许站长按完整或部分邮箱搜索，并直接显示完整邮箱，不脱敏。这是 owner-only 排障能力，不提供全量导出。搜索使用 POST JSON，搜索词不进入 URL、访问日志或管理审计。
 - GitHub 头像只从精确的 `https://avatars.githubusercontent.com` 加载，请求使用 `referrerpolicy="no-referrer"`；非法 URL 或加载失败时回退到 login 首字母。
 - 评论可按状态、页面和时间筛选，且可查看父评论上下文。软删除本身只标记评论：`pending` 通知下次被 worker 领取时会因评论已删除而取消，删除不会立即把 dead 通知改为 `cancelled`。恢复时会永久取消当时的 `pending`/`dead` 历史通知；如果不恢复而手工重试 dead，worker 也会在领取后取消。恢复不创建或补发历史邮件。
+- 每条评论提供「编辑」入口，站长可修改任意作者的 Markdown 正文，包括已删除评论；保存保持原有删除状态，不创建通知邮件。编辑与审计同事务提交，失败保留草稿，列表显示编辑时间。普通评论接口仍只允许作者本人编辑。
 - 邮件页不返回正文或原始 SMTP 错误。`pending` 可取消，`dead` 可重置后重试，`sent` 和 `cancelled` 不可强制重发。邮件 outbox 是 at-least-once 交付：如果 SMTP 已接受邮件，但状态提交结果不可确认，后续重试可能造成重复投递。
 
 管理 HTML 返回 `Cache-Control: no-store`、CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和禁止嵌入的响应头。除受限的 GitHub 头像外，页面不加载第三方脚本、样式、字体或 CDN 资源。

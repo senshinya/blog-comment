@@ -135,3 +135,93 @@ func TestAdminCommentsQueryRejectsMalformedJSONAndWrongContentType(t *testing.T)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 }
+
+func TestAdminCommentsEditOwnerOnlyAndPreservesDeletedState(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	owner, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+	author, authorCookie := e.loginAs(23, "author")
+	page, err := e.store.UpsertPage(ctx, "/admin-edit", "Admin edit")
+	require.NoError(t, err)
+	comment, err := e.store.InsertComment(ctx, store.InsertCommentParams{PageID: page.ID, UserID: author.ID, BodyMD: "original", BodyHTML: "original"})
+	require.NoError(t, err)
+	path := fmt.Sprintf("/api/admin/comments/%d", comment.ID)
+	body := map[string]string{"body_md": "  **edited** <script>alert(1)</script>  "}
+	for _, tc := range []struct {
+		name   string
+		cookie *http.Cookie
+		origin string
+		status int
+	}{
+		{"anonymous", nil, e.cfg.PublicURL, http.StatusUnauthorized},
+		{"author", authorCookie, e.cfg.PublicURL, http.StatusForbidden},
+		{"foreign origin", ownerCookie, "https://evil.example", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.doFrom(http.MethodPatch, path, body, tc.origin, tc.cookie)
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+		})
+	}
+	// The public endpoint remains author-only, even for the owner.
+	w := e.doFrom(http.MethodPatch, fmt.Sprintf("/api/comments/%d", comment.ID), body, e.cfg.SiteOrigin, ownerCookie)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+
+	w = e.doFrom(http.MethodPatch, path, body, e.cfg.PublicURL, ownerCookie)
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	stored, err := e.store.GetComment(ctx, comment.ID)
+	require.NoError(t, err)
+	assert.Equal(t, strings.TrimSpace(body["body_md"]), stored.BodyMD)
+	assert.Contains(t, stored.BodyHTML, "<strong>edited</strong>")
+	assert.NotContains(t, stored.BodyHTML, "<script>")
+	assert.Equal(t, author.ID, stored.UserID)
+	require.NotNil(t, stored.EditedAt)
+	assert.False(t, stored.Deleted())
+
+	require.NoError(t, e.store.SoftDeleteComment(ctx, comment.ID))
+	w = e.doFrom(http.MethodPatch, path, map[string]string{"body_md": "edited while deleted"}, e.cfg.PublicURL, ownerCookie)
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	stored, err = e.store.GetComment(ctx, comment.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.Deleted())
+	assert.Equal(t, "edited while deleted", stored.BodyMD)
+
+	audits, err := e.store.QueryAdminAudit(ctx, store.AdminAuditQuery{ResourceType: "comment", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, audits, 2)
+	for _, audit := range audits {
+		assert.Equal(t, owner.ID, audit.ActorUserID)
+		assert.Equal(t, "comment.edit", audit.Action)
+		assert.Equal(t, "succeeded", audit.Outcome)
+		assert.NotEmpty(t, audit.RequestID)
+		assert.NotContains(t, audit.Metadata, "body_md")
+	}
+	var mailCount int
+	require.NoError(t, e.store.QueryRow(ctx, "SELECT count(*) FROM email_outbox").Scan(&mailCount))
+	assert.Zero(t, mailCount, "editing must not enqueue notifications")
+}
+
+func TestAdminCommentsEditRejectsInvalidInput(t *testing.T) {
+	e := newTestEnv(t)
+	_, ownerCookie := e.loginAs(e.cfg.OwnerGitHubID, "owner")
+	for _, tc := range []struct {
+		name, id, body string
+		status         int
+	}{
+		{"invalid id", "abc", `{"body_md":"text"}`, http.StatusBadRequest},
+		{"missing", "99999", `{"body_md":"text"}`, http.StatusNotFound},
+		{"empty", "1", `{"body_md":"   "}`, http.StatusBadRequest},
+		{"too long", "1", `{"body_md":"` + strings.Repeat("界", 10001) + `"}`, http.StatusBadRequest},
+		{"malformed", "1", `{`, http.StatusBadRequest},
+		{"missing body", "1", `{}`, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPatch, "/api/admin/comments/"+tc.id, strings.NewReader(tc.body))
+			req.Header.Set("Origin", e.cfg.PublicURL)
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(ownerCookie)
+			w := httptest.NewRecorder()
+			e.router.ServeHTTP(w, req)
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+		})
+	}
+}

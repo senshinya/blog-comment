@@ -154,6 +154,7 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	api.GET("/overview", handlers.overview)
 	api.POST("/audit/query", handlers.auditQuery)
 	api.POST("/comments/query", handlers.commentsQuery)
+	api.PATCH("/comments/:id", handlers.editComment)
 	api.DELETE("/comments/:id", handlers.deleteComment)
 	api.POST("/comments/:id/restore", handlers.restoreComment)
 	api.POST("/users/query", handlers.usersQuery)
