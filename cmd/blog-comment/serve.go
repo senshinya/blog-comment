@@ -17,6 +17,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/httpapi"
 	"github.com/senshinya/blog-comment/internal/notify"
 	"github.com/senshinya/blog-comment/internal/store"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 // buildNotify 组装通知链路：SMTP 发送器 → worker → 事务内入队并在提交后唤醒 worker 的 Notifier。
@@ -128,6 +129,8 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		worker.Run(runtimeCtx)
 		close(workerDone)
 	}()
+	translationDone := make(chan struct{})
+	go func() { translation.NewService(st, cfg.SessionSecret).Run(runtimeCtx, log); close(translationDone) }()
 	runnerDone := make(chan struct{})
 	go func() {
 		runner.Run(runtimeCtx)
@@ -138,7 +141,7 @@ func runServe(ctx context.Context, _ []string, _ io.Writer) error {
 		backgroundGrace = 10 * time.Second
 	}
 	waitBackground := func() {
-		if !waitBackgroundLoops([]<-chan struct{}{runnerDone, workerDone, janitorDone}, backgroundGrace) {
+		if !waitBackgroundLoops([]<-chan struct{}{runnerDone, workerDone, janitorDone, translationDone}, backgroundGrace) {
 			log.Warn("等待后台任务超时，强制退出")
 		}
 	}

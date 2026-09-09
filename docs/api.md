@@ -148,6 +148,7 @@ COOKIE_SECURE=true
 | PATCH | `/api/admin/comments/:id` | 204 |
 | DELETE | `/api/admin/comments/:id` | 204 |
 | POST | `/api/admin/comments/:id/restore` | 204 |
+| POST | `/api/admin/comments/:id/translation/refresh` | 202 |
 | POST | `/api/admin/users/query` | 200 |
 | POST | `/api/admin/users/:id/ban` | 200 |
 | DELETE | `/api/admin/users/:id/ban` | 200 |
@@ -163,6 +164,9 @@ COOKIE_SECURE=true
 | POST | `/api/admin/jobs/:id/retry` | 201 |
 | GET | `/api/admin/system` | 200 |
 | POST | `/api/admin/system/checks/:kind` | 200 |
+| GET | `/api/admin/translation/config` | 200 |
+| PUT | `/api/admin/translation/config` | 200 |
+| POST | `/api/admin/translation/check` | 200 |
 
 ## 运行状态与认证
 
@@ -269,6 +273,39 @@ curl -i -X POST 'https://comments.example.com/auth/logout' \
 页面 `key` 是博客 pathname，必须以 `/` 开头，最长 512 字节。服务会丢弃 query 和
 hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `..` 路径段。
 
+### 评论语言与机器翻译
+
+线程、定向线程和最近评论支持查询参数 `lang=zh|en|jp`，省略或空值默认 `zh`；
+`ja` 是 `jp` 的别名，响应统一使用 `jp`。其他值返回 400 validation，`field` 为 `lang`。
+默认中文同样会将英文、日文原文翻成中文，并非只翻译原本的中文评论。
+
+这三个读取接口的每条未删除评论新增以下字段：
+
+| 字段 | 含义 |
+|---|---|
+| `requested_language` | 规范化后的目标语言：`zh`、`en` 或 `jp` |
+| `language` | 当前 `body_html` 的语言；尚未检测时为 `und` |
+| `source_language` | AI 检测的原文语言：`zh`、`en`、`jp` 或 `und` |
+| `is_machine_translated` | 当前正文是否为机器译文；前端据此显示「机器翻译」标识 |
+| `translation_status` | 下表中的展示状态 |
+
+| `translation_status` | `body_html` | 语言字段与机器翻译标识 |
+|---|---|---|
+| `original` | 原文；目标语言与已检测的源语言相同 | `language = source_language = requested_language`，标识为 `false` |
+| `translated` | 已完成并消毒的目标语言译文 | `language = requested_language`，标识为 `true` |
+| `pending` | 原文；任务排队或执行中 | `language`、`source_language` 为 `und`，标识为 `false` |
+| `failed` | 原文；本次翻译失败，包括等待自动重试期间 | `language`、`source_language` 为 `und`，标识为 `false` |
+| `disabled` | 原文；尚未配置或已关闭翻译，即使已有译文缓存也不使用 | `language`、`source_language` 为 `und`，标识为 `false` |
+
+首次读取按需排队，HTTP 请求不等待 AI；后台一次检测源语言并翻译三种语言。
+`body_md` 仍仅在作者可编辑时返回，始终是原始 Markdown，编辑器不可从译文还原正文。
+管理页面正文、Markdown 预览和通知邮件不翻译，软删除占位不增加语言字段。
+
+缓存持久化并绑定当前原始 Markdown 与 HTML；作者或站长编辑、rerender 改变原文后，
+旧译文不再适用。每个内容版本最多尝试三次，前两次失败分别等待 1、2 分钟后重试；
+第三次失败停止自动重试，后续 GET 不会重置次数。保存有效配置会重置失败和执行中的
+任务，保留已完成缓存；可由站长逐条手动刷新已完成或失败的翻译。
+
 ### `GET /api/pages/thread`
 
 查询参数：
@@ -279,6 +316,7 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 | `order` | 否 | `asc` 或 `desc`，默认 `asc`；可简写为 `order=asc\|desc` 的二选一 |
 | `cursor` | 否 | 响应中的不透明 `next_cursor` |
 | `limit` | 否 | 每页顶层评论数，默认 50，范围 1–100 |
+| `lang` | 否 | `zh`（默认）、`en`、`jp`；`ja` 是 `jp` 的别名 |
 
 分页只限制顶层评论；每个已选顶层评论的完整回复子树会一起返回。`order` 只改变顶层
 评论方向（查询写作 `order=asc|desc`），回复始终按时间升序。cursor 绑定方向且带版本；旧格式、损坏值或跨方向复用
@@ -306,8 +344,13 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
         "avatar_url": "https://comments.example.com/avatar/12/<signed-token>",
         "is_owner": false
       },
-      "body_html": "<p>Hello</p>\n",
+      "body_html": "<p>你好</p>\n",
       "body_md": "Hello",
+      "requested_language": "zh",
+      "language": "zh",
+      "source_language": "en",
+      "is_machine_translated": true,
+      "translation_status": "translated",
       "created_at": "2026-08-22T05:38:25Z",
       "edited_at": null,
       "reactions": {"+1": 2},
@@ -321,7 +364,8 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 }
 ```
 
-只有当前用户可以编辑该评论时才返回 `body_md`。软删除评论只返回占位字段：
+上述示例为默认 `lang=zh` 且英文原文已译好的响应。只有当前用户可以编辑该评论时
+才返回原始 `body_md`。软删除评论只返回占位字段：
 
 ```json
 {
@@ -340,8 +384,10 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 邮件深链接中的 `#comment-42` 应由客户端解析后调用：
 
 ```http
-GET /api/pages/thread/focus?key=/posts/hello&comment_id=42
+GET /api/pages/thread/focus?key=/posts/hello&comment_id=42&lang=jp
 ```
+
+`lang` 可省略（默认中文），语言字段与普通线程一致。
 
 接口验证评论属于该页面，沿父链定位顶层评论，并返回包含目标的完整可见子树、当前页面
 评论总数和 `focus_comment_id`。删除后仍有可见后代的占位节点可定位；被裁掉的已删除
@@ -376,7 +422,13 @@ GET /api/pages/counts?key=/posts/hello&key=/posts/other
 ### `GET /api/comments/recent`
 
 返回未删除评论，固定按 `(created_at,id)` 倒序。`limit` 默认 20、最大 50；`cursor`
-为仅适用于本接口的不透明版本化游标。
+为仅适用于本接口的不透明版本化游标。`lang` 规则与线程一致，默认中文：
+
+```http
+GET /api/comments/recent?limit=20&lang=en
+```
+
+以下示例为英文原文已检测完成、请求英文的响应：
 
 ```json
 {
@@ -391,14 +443,21 @@ GET /api/pages/counts?key=/posts/hello&key=/posts/other
       "name": "The Octocat",
       "avatar_url": "https://comments.example.com/avatar/12/<signed-token>"
     },
-    "body_html": "<p>Hello</p>\n"
+    "body_html": "<p>Hello</p>\n",
+    "requested_language": "en",
+    "language": "en",
+    "source_language": "en",
+    "is_machine_translated": false,
+    "translation_status": "original"
   }],
   "next_cursor": null
 }
 ```
 
 该安全投影不含邮箱、`body_md`、封禁状态、编辑/删除权限或 viewer reaction，缓存与
-`credentials: "omit"` 规则和 counts 相同。
+`credentials: "omit"` 规则和 counts 相同。ETag 根据包含语言、译文和翻译状态的响应
+内容生成；客户端缓存的 pending 响应在 30 秒 freshness 窗口内可能仍显示原文，
+随后按原有 stale-while-revalidate 规则更新。切换语言时应使用对应的 `lang` URL。
 
 ### `GET /avatar/:user_id/:token`
 
@@ -697,6 +756,31 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
 恢复软删除评论，成功返回 204；不存在返回 404，当前已是 live 返回 409。恢复时会将
 该评论仍为 `pending` 或 `dead` 的历史邮件永久改为 `cancelled`，不会补发。
 
+#### `POST /api/admin/comments/:id/translation/refresh`
+
+站长可从评论管理页对每条未删除评论点击「刷新翻译」，按当前原文重新生成三种语言。
+请求示例：
+
+```http
+POST /api/admin/comments/42/translation/refresh
+Origin: https://comments.example.com
+Content-Type: application/json
+
+{}
+```
+
+成功返回 202：
+
+```json
+{"status":"pending"}
+```
+
+刷新会重置该评论的译文缓存、尝试次数和工作租约，旧任务结果不能覆盖本次刷新。
+在新译文完成前，公开读取回退原文并返回 `pending`。未启用翻译返回 400 validation，
+评论不存在返回 404，已删除评论返回 409。操作记录 `translation.refresh` 审计，
+不修改原评论、不发送通知。此接口与其他管理接口一样仅限站长，允许主 `SITE_ORIGIN`
+和 `PUBLIC_URL`，不允许额外 `TRUSTED_SITE_ORIGINS`。
+
 ### 用户管理
 
 #### `POST /api/admin/users/query`
@@ -964,6 +1048,99 @@ GitHub token。
 - `failed`：已配置但连接或请求失败；`code` 为固定分类，不包含原始错误。
 - `unavailable`：未配置或当前没有对应 checker；`code` 为 `not_configured` 或
   `checker_unavailable`。
+
+### AI 翻译配置与模型检测
+
+这些接口与系统页共用站长会话和 Origin 规则。所有 AI 参数通过管理网页保存到数据库，
+不增加环境变量；保存后即时生效，无需重启。API 不返回明文 Key，审计和错误不包含
+Key 或原始上游响应。Key 使用已有 `SESSION_SECRET` 派生的密钥以 AES-GCM 加密；
+轮换 `SESSION_SECRET` 后需在网页重新输入 AI Key。
+
+#### `GET /api/admin/translation/config`
+
+返回安全配置视图（初始 `enabled`、`has_api_key` 为 `false`，字符串为空）：
+
+```json
+{
+  "enabled": true,
+  "base_url": "https://api.example.com/v1",
+  "model": "your-model-id",
+  "has_api_key": true
+}
+```
+
+#### `PUT /api/admin/translation/config`
+
+```json
+{
+  "enabled": true,
+  "base_url": "https://api.example.com/v1",
+  "model": "your-model-id",
+  "api_key": "<在管理网页输入供应商 Key>"
+}
+```
+
+`enabled` 必须明确传布尔值。启用时需要有效的 Base URL、Key 和 model；Base URL
+是 OpenAI 兼容 API 前缀，服务追加 `/chat/completions`。URL 不能含用户凭据、query
+或 fragment；model trim 后为 1–200 个字符。填写供应商提供的实际 model ID。
+`api_key` 省略时保留当前 Key；网页不回填已保存 Key。只更新 model 或关闭翻译时，
+仍传回 `base_url` 和 `model`，例如：
+
+```json
+{
+  "enabled": false,
+  "base_url": "https://api.example.com/v1",
+  "model": "your-model-id"
+}
+```
+
+成功返回 200，结构与 GET 的安全视图相同。无效字段返回 400 validation。
+保存配置记录 `translation.configure` 审计，并使旧工作租约失效。保存后新领取的任务使用
+新配置；此前已领取的任务可能仍完成远端请求，但旧租约不能提交结果。
+现有已完成缓存保留；启用后可逐评论刷新，以改用新 model 生成译文。
+
+#### `POST /api/admin/translation/check`
+
+先保存配置，再发送 `{}`。检测使用已保存的 Base URL、Key 和指定 model，实际执行
+一次最小三语 JSON 翻译请求，并验证响应格式；仅模型列表可见或端点可连接不算成功。
+检测可能产生供应商 API 用量。AI 调用最长 20 秒，本路由整体超时为 25 秒；其他
+API 保持 5 秒超时。
+
+成功检查返回 200：
+
+```json
+{
+  "kind": "translation",
+  "status": "ok",
+  "checked_at": "2026-09-09T05:38:25Z"
+}
+```
+
+检测失败仍返回 200 的检查结果，例如：
+
+```json
+{
+  "kind": "translation",
+  "status": "failed",
+  "code": "model_unavailable",
+  "checked_at": "2026-09-09T05:38:25Z"
+}
+```
+
+| `status` | `code` | 含义 |
+|---|---|---|
+| `ok` | 省略 | 指定 model 完成实际翻译并返回有效 JSON |
+| `unavailable` | `not_configured` | 尚未启用翻译配置 |
+| `failed` | `authentication_failed` | 上游拒绝凭据或权限 |
+| `failed` | `model_unavailable` | 上游报告指定 model 不存在或不可用 |
+| `failed` | `rate_limited` | 上游限流 |
+| `failed` | `timeout` | 调用超时 |
+| `failed` | `invalid_response` | 响应为空、截断或不满足翻译 JSON 格式 |
+| `failed` | `upstream_error` | 其他上游或连接错误 |
+| `failed` | `invalid_config`、`canceled`、`translation_check_failed` | 配置不可用、请求取消或其他检测失败 |
+
+检测记录 `translation.check` 审计。认证、Origin、JSON 或服务自身错误仍按通用 HTTP
+错误约定返回，前端须分别处理 HTTP 错误与 200 响应中的 `status`。
 
 ## 调用示例
 

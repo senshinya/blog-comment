@@ -9,6 +9,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/comment"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 type createCommentRequest struct {
@@ -93,6 +94,11 @@ func (h *handlers) putPageSubscription(c *gin.Context) {
 
 // GET /api/pages/thread?key=&cursor=&limit=
 func (h *handlers) getThread(c *gin.Context) {
+	language, langErr := translation.ParseLanguage(c.Query("lang"))
+	if langErr != nil {
+		writeError(c, langErr)
+		return
+	}
 	limit := 0
 	if s := c.Query("limit"); s != "" {
 		n, err := strconv.Atoi(s)
@@ -106,6 +112,10 @@ func (h *handlers) getThread(c *gin.Context) {
 		c.Request.Context(), auth.ViewerFrom(c), c.Query("key"), c.Query("order"), c.Query("cursor"), limit,
 	)
 	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if err := h.comments.LocalizeComments(c.Request.Context(), view.Comments, language); err != nil {
 		writeError(c, err)
 		return
 	}
@@ -126,6 +136,11 @@ func (h *handlers) getPageViewerReactions(c *gin.Context) {
 
 // GET /api/pages/thread/focus?key=&comment_id=
 func (h *handlers) getFocusedThread(c *gin.Context) {
+	language, langErr := translation.ParseLanguage(c.Query("lang"))
+	if langErr != nil {
+		writeError(c, langErr)
+		return
+	}
 	commentID, err := strconv.ParseInt(c.Query("comment_id"), 10, 64)
 	if err != nil || commentID <= 0 {
 		writeError(c, apperr.Invalid("comment_id", "必须是正整数"))
@@ -133,6 +148,10 @@ func (h *handlers) getFocusedThread(c *gin.Context) {
 	}
 	view, err := h.comments.FocusThread(c.Request.Context(), auth.ViewerFrom(c), c.Query("key"), commentID)
 	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if err := h.comments.LocalizeComments(c.Request.Context(), view.Comments, language); err != nil {
 		writeError(c, err)
 		return
 	}

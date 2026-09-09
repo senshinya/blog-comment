@@ -17,6 +17,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/auth"
 	"github.com/senshinya/blog-comment/internal/markdown"
 	"github.com/senshinya/blog-comment/internal/store"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 const (
@@ -358,6 +359,7 @@ func (s *Service) view(c store.CommentWithUser, v *auth.Viewer, reactions map[st
 	canEdit := isAuthor && !v.Banned()
 	canDelete := !v.Banned() && (isAuthor || (v.LoggedIn() && v.IsOwner))
 	cv := &CommentView{
+		Metadata: translation.Metadata{RequestedLanguage: "zh", Language: "und", SourceLanguage: "und", TranslationStatus: "original"},
 		ID:       c.ID,
 		ParentID: c.ParentID,
 		Depth:    c.Depth,
@@ -709,6 +711,7 @@ type RecentAuthorView struct {
 }
 
 type RecentCommentView struct {
+	translation.Metadata
 	ID        int64            `json:"id"`
 	ParentID  *int64           `json:"parent_id"`
 	CreatedAt time.Time        `json:"created_at"`

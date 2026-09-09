@@ -147,3 +147,105 @@ auditForm.addEventListener("submit", (event) => { event.preventDefault(); loadAu
 auditMore.addEventListener("click", () => loadAudit({ append: true }));
 document.querySelector("[data-refresh]")?.addEventListener("click", () => { loadSystem(); loadAudit(); });
 loadSystem(); loadAudit();
+
+const translationForm = document.querySelector("[data-translation-form]");
+const translationFields = document.querySelector("[data-translation-fields]");
+const translationError = document.querySelector("[data-translation-error]");
+const translationStatus = document.querySelector("[data-translation-status]");
+const translationCheck = document.querySelector("[data-translation-check]");
+const translationSave = translationForm.querySelector('button[type="submit"]');
+let translationSaved = null;
+let translationDirty = false;
+let translationBusy = false;
+let translationGeneration = 0;
+const translationCodes = {
+  not_configured: "请先启用并保存翻译配置。",
+  authentication_failed: "鉴权失败，请检查 API Key。",
+  model_unavailable: "指定模型不可用，请检查 model 和账号权限。",
+  rate_limited: "接口限流，请稍后重试。",
+  timeout: "检测超时，请稍后重试。",
+  invalid_config: "配置无效，请检查端点、Key 和 model。",
+  invalid_response: "返回格式不兼容，模型需要支持 JSON 格式的三语翻译。",
+  canceled: "检测已取消，请重试。",
+  upstream_error: "无法调用接口，请检查端点和服务状态。",
+  translation_check_failed: "检测失败，请重新保存 API Key 后重试。",
+};
+
+function showTranslationSettings(data) {
+  translationSaved = data;
+  translationForm.elements.enabled.checked = data.enabled;
+  translationForm.elements.base_url.value = data.base_url;
+  translationForm.elements.model.value = data.model;
+  translationForm.elements.api_key.value = "";
+  document.querySelector("[data-translation-key-status]").textContent = data.has_api_key ? "（已配置）" : "（未配置）";
+  translationDirty = false;
+  translationCheck.disabled = !data.enabled;
+  translationFields.disabled = false;
+}
+
+async function loadTranslationSettings() {
+  if (translationDirty || translationBusy) return;
+  const generation = ++translationGeneration;
+  try {
+    const data = await api("/api/admin/translation/config");
+    if (generation !== translationGeneration || translationDirty || translationBusy) return;
+    showTranslationSettings(data);
+    translationStatus.textContent = data.enabled ? "翻译已启用。" : "翻译未启用，评论显示原文。";
+  } catch (error) {
+    if (generation !== translationGeneration || translationDirty || translationBusy) return;
+    translationStatus.textContent = errorMessage(error);
+  }
+}
+
+translationForm.addEventListener("input", () => {
+  translationGeneration += 1;
+  translationDirty = true;
+  translationCheck.disabled = true;
+  translationStatus.textContent = "有未保存的修改，请先保存再检测。";
+});
+translationForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (translationBusy) return;
+  translationGeneration += 1;
+  const data = new FormData(translationForm);
+  const body = { enabled: translationForm.elements.enabled.checked, base_url: String(data.get("base_url") || "").trim(), model: String(data.get("model") || "").trim() };
+  const key = String(data.get("api_key") || "");
+  if (key) body.api_key = key;
+  translationError.textContent = "";
+  translationBusy = true;
+  translationFields.disabled = true;
+  setBusy(translationSave, true, "保存中…");
+  try {
+    const saved = await api("/api/admin/translation/config", { method: "PUT", body });
+    showTranslationSettings(saved);
+    translationStatus.textContent = "配置已保存并生效。";
+    void loadAudit({ reuseApplied: true });
+  } catch (error) {
+    translationError.textContent = errorMessage(error);
+  } finally {
+    translationBusy = false;
+    translationFields.disabled = false;
+    setBusy(translationSave, false);
+    translationCheck.disabled = translationDirty || !translationSaved?.enabled;
+  }
+});
+translationCheck.addEventListener("click", async () => {
+  if (translationBusy || translationDirty || !translationSaved?.enabled) return;
+  translationBusy = true;
+  translationFields.disabled = true;
+  setBusy(translationCheck, true, "检测中…");
+  translationStatus.textContent = "正在调用已配置模型，最多等待 20 秒…";
+  try {
+    const result = await api("/api/admin/translation/check", { method: "POST", body: {} });
+    translationStatus.textContent = `${result.status === "ok" ? "接口和模型可用。" : (translationCodes[result.code] || "检测失败，请稍后重试。")} · ${formatTime(result.checked_at)}`;
+    void loadAudit({ reuseApplied: true });
+  } catch (error) {
+    translationStatus.textContent = errorMessage(error);
+  } finally {
+    translationBusy = false;
+    translationFields.disabled = false;
+    setBusy(translationCheck, false);
+  }
+});
+document.querySelector("[data-refresh]")?.addEventListener("click", loadTranslationSettings);
+loadTranslationSettings();

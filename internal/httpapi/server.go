@@ -15,6 +15,7 @@ import (
 	"github.com/senshinya/blog-comment/internal/config"
 	"github.com/senshinya/blog-comment/internal/ratelimit"
 	"github.com/senshinya/blog-comment/internal/store"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 type Deps struct {
@@ -85,10 +86,17 @@ func NewRouter(d Deps) *gin.Engine {
 
 	registerAdminPages(r, d)
 
-	api := r.Group("/api", Timeout(requestTimeout), NoStore())
-	publicAPI := api.Group("", DowngradeOwnerOrigins(d.Cfg.TrustedSiteOrigins...), CheckOrigins(siteOrigins...))
+	api := r.Group("/api", NoStore())
+	publicAPI := api.Group("", Timeout(requestTimeout), DowngradeOwnerOrigins(d.Cfg.TrustedSiteOrigins...), CheckOrigins(siteOrigins...))
 	registerAPI(publicAPI, d)
 	adminAPI := api.Group("/admin", CheckBrowserOrigins(adminOrigins...), CheckOrigins(adminOrigins...), RequireOwner())
+	adminAPI.Use(func(c *gin.Context) {
+		timeout := requestTimeout
+		if c.FullPath() == "/api/admin/translation/check" {
+			timeout = 25 * time.Second
+		}
+		Timeout(timeout)(c)
+	})
 	registerAdminAPI(adminAPI, d)
 
 	if d.Cfg.Development() {
@@ -128,6 +136,9 @@ func registerAPI(api *gin.RouterGroup, d Deps) {
 }
 
 func registerAdminAPI(api *gin.RouterGroup, d Deps) {
+	if d.Admin != nil && d.Admin.Translations == nil {
+		d.Admin.Translations = translation.NewService(d.Store, d.Cfg.SessionSecret)
+	}
 	handlers := &adminHandlers{service: d.Admin}
 	systemService := d.System
 	if systemService == nil {
@@ -151,10 +162,14 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 		})
 	}
 	system := &adminSystemHandlers{service: systemService}
+	api.GET("/translation/config", handlers.translationConfig)
+	api.PUT("/translation/config", handlers.saveTranslationConfig)
+	api.POST("/translation/check", handlers.checkTranslation)
 	api.GET("/overview", handlers.overview)
 	api.POST("/audit/query", handlers.auditQuery)
 	api.POST("/comments/query", handlers.commentsQuery)
 	api.PATCH("/comments/:id", handlers.editComment)
+	api.POST("/comments/:id/translation/refresh", handlers.refreshCommentTranslation)
 	api.DELETE("/comments/:id", handlers.deleteComment)
 	api.POST("/comments/:id/restore", handlers.restoreComment)
 	api.POST("/users/query", handlers.usersQuery)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/comment"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 const publicReadCacheControl = "public, max-age=30, stale-while-revalidate=60"
@@ -47,6 +48,12 @@ func (h publicHandlers) counts(c *gin.Context) {
 }
 
 func (h publicHandlers) recent(c *gin.Context) {
+	language, langErr := translation.ParseLanguage(c.Query("lang"))
+	if langErr != nil {
+		c.Header("Cache-Control", "no-store")
+		writeError(c, langErr)
+		return
+	}
 	limit := 0
 	if raw := c.Query("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -59,6 +66,11 @@ func (h publicHandlers) recent(c *gin.Context) {
 	}
 	view, err := h.comments.Recent(c.Request.Context(), c.Query("cursor"), limit)
 	if err != nil {
+		c.Header("Cache-Control", "no-store")
+		writeError(c, err)
+		return
+	}
+	if err := h.comments.LocalizeRecent(c.Request.Context(), view.Items, language); err != nil {
 		c.Header("Cache-Control", "no-store")
 		writeError(c, err)
 		return

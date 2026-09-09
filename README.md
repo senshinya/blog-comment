@@ -1,6 +1,6 @@
 # blog-comment
 
-自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁、邮件通知与 giscus 一次性导入均已实现。
+自托管的博客评论服务（Go + Gin + PostgreSQL），用于替代 giscus。GitHub 登录、无限层级评论、reaction、封禁、邮件通知、giscus 一次性导入与中英日评论翻译均已实现。
 
 设计文档：`docs/superpowers/specs/2026-08-20-blog-comment-backend-design.md`、`docs/superpowers/specs/2026-08-21-admin-control-panel-design.md`、`docs/superpowers/specs/2026-08-22-public-comment-experience-design.md`
 
@@ -44,7 +44,7 @@ docker compose --profile app up -d --build
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `DATABASE_URL` | 服务、migration、正式导入、rerender 时必填 | PostgreSQL 连接串；`import-giscus --dry-run` 不读取 |
-| `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥和公开头像 capability；轮换会使旧头像 URL 失效 |
+| `SESSION_SECRET` | 是 | ≥ 32 字节随机串；签名 OAuth state、派生退订密钥和公开头像 capability，并派生 AI Key 加密密钥；轮换会使旧头像 URL 失效，AI Key 需在管理网页重新输入 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 是 | GitHub OAuth App |
 | `GITHUB_BASE_URL` | 否，默认 `https://github.com` | 测试时可指向伪造服务 |
 | `GITHUB_API_BASE_URL` | 否，默认 `https://api.github.com` | 测试时可指向伪造服务 |
@@ -64,7 +64,7 @@ docker compose --profile app up -d --build
 | `GITHUB_TOKEN` | `serve` 可选，`import-giscus` 必填 | GitHub token；服务未配置时仍可启动，但控制面板导入不可用；所需权限见「导入 giscus 历史数据」 |
 | `GITHUB_GRAPHQL_URL` | 否，默认 `https://api.github.com/graphql` | `import-giscus` 的 GraphQL 端点；主要供测试/本地开发覆盖，生产应保持 HTTPS，只有 localhost 或回环 IP 允许 HTTP |
 
-配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。
+以上环境配置在启动时一次性校验，缺失或非法项会全部列出后拒绝启动；日志中不打印配置值。AI 翻译的启停、Base URL、Key 和 model 全部在管理网页配置并即时生效，不增加环境变量。
 
 ## 站长控制面板
 
@@ -96,6 +96,7 @@ COOKIE_SECURE=true
 - GitHub 头像只从精确的 `https://avatars.githubusercontent.com` 加载，请求使用 `referrerpolicy="no-referrer"`；非法 URL 或加载失败时回退到 login 首字母。
 - 评论可按状态、页面和时间筛选，且可查看父评论上下文。软删除本身只标记评论：`pending` 通知下次被 worker 领取时会因评论已删除而取消，删除不会立即把 dead 通知改为 `cancelled`。恢复时会永久取消当时的 `pending`/`dead` 历史通知；如果不恢复而手工重试 dead，worker 也会在领取后取消。恢复不创建或补发历史邮件。
 - 每条评论提供「编辑」入口，站长可修改任意作者的 Markdown 正文，包括已删除评论；保存保持原有删除状态，不创建通知邮件。编辑与审计同事务提交，失败保留草稿，列表显示编辑时间。普通评论接口仍只允许作者本人编辑。
+- 未删除评论另有「刷新翻译」入口，可按当前原文重新生成中文、英文和日文译文；刷新期间公开接口返回原文与 `pending` 状态，不改原评论、不发邮件。已删除评论不支持刷新翻译。
 - 邮件页不返回正文或原始 SMTP 错误。`pending` 可取消，`dead` 可重置后重试，`sent` 和 `cancelled` 不可强制重发。邮件 outbox 是 at-least-once 交付：如果 SMTP 已接受邮件，但状态提交结果不可确认，后续重试可能造成重复投递。
 
 管理 HTML 返回 `Cache-Control: no-store`、CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和禁止嵌入的响应头。除受限的 GitHub 头像外，页面不加载第三方脚本、样式、字体或 CDN 资源。
@@ -110,7 +111,11 @@ COOKIE_SECURE=true
 
 ### 系统页与连通检查
 
-系统页只显示 version、启动时间、uptime、`SITE_ORIGIN`、`PUBLIC_URL`、敏感配置的布尔「已配置/未配置」和最近检查状态，不显示密钥、token、数据库 DSN、SMTP host/用户名/密码/发件人，session secret 或原始上游错误/响应体。每次数据库、SMTP 或 GitHub 检查都有独立 3 秒超时；SMTP 检查只连接、认证和 `NOOP`，不发信。检查结果只保存在当前进程内，重启后可能为空。
+系统页显示 version、启动时间、uptime、`SITE_ORIGIN`、`PUBLIC_URL`、敏感配置的布尔「已配置/未配置」和最近检查状态，并提供 AI 翻译配置表单。不显示密钥明文、token、数据库 DSN、SMTP host/用户名/密码/发件人、session secret 或原始上游错误/响应体。每次数据库、SMTP 或 GitHub 检查都有独立 3 秒超时；SMTP 检查只连接、认证和 `NOOP`，不发信。这三类检查结果只保存在当前进程内，重启后可能为空。
+
+AI 翻译默认关闭。在系统页填写 OpenAI 兼容的 Base URL（如 `https://api.example.com/v1`）、API Key 和供应商实际 model ID，启用并保存，再点击模型检测。检测使用已保存配置实际调用指定 model，验证最小三语 JSON 翻译响应，会产生供应商 API 用量；AI 调用最长 20 秒，该路由整体超时为 25 秒，其他 API 保持 5 秒。页面显示成功或认证失败、model 不可用、限流、超时、响应格式错误等固定结果分类。
+
+配置保存在数据库，保存后无需重启。API Key 只在输入时提交，之后只显示「已配置」；省略 Key 时保留旧值。Key 使用已有 `SESSION_SECRET` 派生的密钥以 AES-GCM 加密，轮换该 secret 后需重新输入 Key。管理配置与检测接口同样仅允许站长从 `PUBLIC_URL` 或主 `SITE_ORIGIN` 访问，额外可信 Origin 无此权限。
 
 ### 常见运维故障
 
@@ -118,6 +123,7 @@ COOKIE_SECURE=true
 - 导入显示不可用：检查服务进程是否配置 `GITHUB_TOKEN`、token 权限与 `GITHUB_GRAPHQL_URL`；修正后重启服务。未配 token 不影响评论、邮件或其他管理页。
 - 创建任务冲突：先检查已有的 `queued`/`running` 任务。进程崩溃后，runner 取得 advisory lock 会把遗留任务标为 `interrupted`，站长可从该终态创建重试。
 - SMTP 检查失败：检查网络、端口、TLS 策略和认证；健康检查不会产生测试邮件。投递状态不确定时，先查收件端再手工重试 dead 记录。
+- 翻译检测失败：先在系统页核对并保存 Base URL、Key 与实际 model ID，再重新检测；无需新增环境变量或重启。修正配置会重置失败和执行中的翻译任务，已完成译文可在评论页逐条刷新。
 - rerender 期间评论写入变慢：这是表锁的预期影响；不要通过杀掉数据库连接强制「完成」。可在面板请求取消，等待整个事务回滚，并在维护窗口重试。
 
 ## 公开评论接口
@@ -137,6 +143,26 @@ COOKIE_SECURE=true
 也可用 `PUT /api/pages/subscription` 单独设置。`notify_replies` 仍是全部用户定向邮件的全局
 总开关。评论目前不支持图片：Markdown 图片会被消毒移除，且没有上传接口；导入的
 giscus 图片原始 Markdown 仍保留，未来可在规则变化后 rerender。
+
+### 评论语言与机器翻译
+
+`GET /api/pages/thread`、`GET /api/pages/thread/focus` 与 `GET /api/comments/recent` 支持
+`lang=zh|en|jp`，省略默认中文；`ja` 是 `jp` 的别名，其他值返回 400。英文或日文原文
+也可在默认中文请求中被翻译。首次读取按需排队，后台一次生成三种语言，请求先返回原文。
+
+每条未删除评论返回 `requested_language`、`language`、`source_language`、
+`is_machine_translated` 和 `translation_status`。前端用 `is_machine_translated` 显示
+「机器翻译」标识：`translated` 返回已消毒的译文；目标语言与检测源语言相同则返回
+`original`，标识为 false。`pending`、`failed`、`disabled` 均返回原文，未检测语言为
+`und`。尚未配置或禁用时为 `disabled`，即使存在已完成译文也不应用。作者可见的
+`body_md` 永远是原始 Markdown；管理正文和邮件不翻译，已删除占位不增加语言字段。
+
+译文持久化绑定原始 Markdown 与 HTML；编辑或 rerender 改变原文后不会继续显示旧译文。
+每个内容版本最多尝试三次，前两次失败后分别等待 1、2 分钟，第三次失败停止自动重试；
+反复 GET 不会重启失败任务。保存有效配置会重置失败和执行中的任务，已完成缓存保留，
+可在管理评论页手动刷新。配置更改使旧任务结果失效；已发给上游的调用无法撤销其用量。
+最近评论按语言 URL 缓存，ETag 随响应语言、译文和状态变化；pending 响应可能在原有
+30 秒 freshness 窗口内继续展示，之后按 stale-while-revalidate 规则更新。
 
 完整请求与响应见 [`docs/api.md`](docs/api.md)。
 
@@ -261,7 +287,9 @@ DATABASE_URL="postgres://..." blog-comment migrate
 `page_subscriptions`、outbox 收件用户/订阅页面字段和最近评论索引；已有 reply outbox
 会按子评论的父作者回填收件用户，不会从现有全局通知开关推断任何单篇订阅；v0.1.2
 已经发出的合法全局退订链接仍可使用。升级不改
-已有评论、reaction 或 Markdown。回滚应使用已演练的 `pg_restore`/平台快照流程恢复
+已有评论、reaction 或 Markdown。migration v5 新增持久化翻译缓存、队列与管理配置表，
+默认不启用 AI，完成 migration 后在系统页配置。备份中包含加密的 AI Key，恢复时须使用
+对应的 `SESSION_SECRET`，或在管理网页重新输入 Key。回滚应使用已演练的 `pg_restore`/平台快照流程恢复
 数据库与对应版本应用，不应只替换二进制却保留未确认兼容的 schema。
 
 ### 本地无 Docker 的限制

@@ -7,6 +7,7 @@ import (
 
 	"github.com/senshinya/blog-comment/internal/apperr"
 	"github.com/senshinya/blog-comment/internal/store"
+	"github.com/senshinya/blog-comment/internal/translation"
 )
 
 const (
@@ -30,6 +31,7 @@ func (a Actor) requireOwner() error {
 
 // Service 是控制面板的业务边界。
 type Service struct {
+	Translations         *translation.Service
 	Store                *store.Store
 	Version              string
 	StartedAt            time.Time

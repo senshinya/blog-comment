@@ -2,6 +2,7 @@ package comment
 
 import (
 	"encoding/json"
+	"github.com/senshinya/blog-comment/internal/translation"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type UserView struct {
 
 // CommentView 是下发给前端的评论。Deleted 为真时只序列化占位字段。
 type CommentView struct {
+	translation.Metadata
 	ID              int64          `json:"id"`
 	ParentID        *int64         `json:"parent_id"`
 	Depth           int            `json:"depth"`

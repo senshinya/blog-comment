@@ -298,6 +298,9 @@ h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.012em; }
 .comment-edit-dialog { width: min(calc(100% - 32px), 680px); }
 .comment-edit-dialog textarea { min-height: 180px; max-height: 45vh; resize: vertical; line-height: 1.65; }
 .comment-edit-hint { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; }
+.translation-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.translation-config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px; }
+.translation-help { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .toast { position: fixed; right: 24px; bottom: max(24px, env(safe-area-inset-bottom)); z-index: 80; max-width: min(420px, calc(100% - 32px)); border-radius: var(--radius-md); padding: 12px 15px; background: var(--ink); color: var(--surface); box-shadow: 0 12px 36px rgb(32 27 21 / 20%); font-size: 12px; }
 .toast[data-tone="danger"] { background: var(--danger-solid); color: oklch(98% .003 28); }
 .toast[data-tone="success"] { background: var(--accent-solid); color: oklch(98% .005 174); }

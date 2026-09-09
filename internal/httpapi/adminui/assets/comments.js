@@ -108,7 +108,24 @@ function commentRecord(item) {
   action.dataset.commentAction = item.deleted_at ? "restore" : "delete";
   action.dataset.commentId = String(item.id);
   action.dataset.commentAuthor = item.author.login;
-  actions.append(edit, action);
+  const refreshTranslation = element("button", "button button-quiet", "刷新翻译");
+  refreshTranslation.type = "button";
+  refreshTranslation.dataset.translationRefresh = String(item.id);
+  refreshTranslation.disabled = Boolean(item.deleted_at);
+  if (item.deleted_at) refreshTranslation.title = "已删除评论不生成译文";
+  refreshTranslation.addEventListener("click", async () => {
+    if (refreshTranslation.disabled) return;
+    setBusy(refreshTranslation, true, "正在提交…");
+    try {
+      await api(`/api/admin/comments/${item.id}/translation/refresh`, { method: "POST", body: {} });
+      toast("翻译已重新排队，完成后读者将看到新译文。", "success");
+    } catch (error) {
+      toast(errorMessage(error), "danger");
+    } finally {
+      setBusy(refreshTranslation, false);
+    }
+  });
+  actions.append(refreshTranslation, edit, action);
   if (item.parent) {
     const parent = element("aside", "parent-context");
     parent.setAttribute("aria-label", "父评论上下文");
