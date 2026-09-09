@@ -167,6 +167,7 @@ COOKIE_SECURE=true
 | GET | `/api/admin/translation/config` | 200 |
 | PUT | `/api/admin/translation/config` | 200 |
 | POST | `/api/admin/translation/check` | 200 |
+| POST | `/api/admin/translation/refresh` | 202 |
 
 ## 运行状态与认证
 
@@ -299,7 +300,8 @@ hash、折叠重复 `/`、移除末尾 `/`，并拒绝空白、控制字符和 `
 
 首次读取按需排队，HTTP 请求不等待 AI；后台一次检测源语言并翻译三种语言。
 `body_md` 仍仅在作者可编辑时返回，始终是原始 Markdown，编辑器不可从译文还原正文。
-管理页面正文、Markdown 预览和通知邮件不翻译，软删除占位不增加语言字段。
+管理列表默认显示原文，可通过语言按钮查看已有译文；管理读取本身不触发翻译。
+Markdown 预览和通知邮件不翻译，公开软删除占位不增加语言字段。
 
 缓存持久化并绑定当前原始 Markdown 与 HTML；作者或站长编辑、rerender 改变原文后，
 旧译文不再适用。每个内容版本最多尝试三次，前两次失败分别等待 1、2 分钟后重试；
@@ -697,8 +699,8 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
 - 时间边界均包含端点，且开始时间不能晚于结束时间。
 - `page_key` 非空时精确匹配。
 
-响应的 `items` 包含 `body_md`、页面、作者和可选的父评论上下文，但不包含
-`body_html` 或用户邮箱：
+响应的 `items` 包含原始 `body_md`、页面、作者、可选的父评论上下文，以及各语言版本。
+不返回用户邮箱；HTML 只存在于可用版本的 `translations[].body_html`：
 
 ```json
 {
@@ -708,6 +710,13 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
       "parent_id": 42,
       "depth": 1,
       "body_md": "回复内容",
+      "source_language": "zh",
+      "translation_status": "ready",
+      "translations": [
+        {"language": "zh", "available": true, "is_machine_translated": false, "body_html": "<p>回复内容</p>"},
+        {"language": "en", "available": true, "is_machine_translated": true, "body_html": "<p>Reply content</p>"},
+        {"language": "jp", "available": true, "is_machine_translated": true, "body_html": "<p>返信内容</p>"}
+      ],
       "page_key": "/posts/hello",
       "page_title": "Hello",
       "author": {
@@ -731,6 +740,27 @@ Discussion reaction 写到页面，评论和回复 reaction 写到对应评论�
   ]
 }
 ```
+
+`translations` 固定按 `zh`、`en`、`jp` 排列。`available: false` 时省略 `body_html`，
+`is_machine_translated` 为 `false`；管理页将这些语言显示为虚线禁用按钮。
+可用版本的 HTML 已消毒，源语言版本使用实际原文 HTML，其他语言标注机翻。
+切换显示不改变 `body_md` 或编辑内容。
+
+管理列表的 `translation_status` 描述缓存和队列状态，与公开接口的展示状态不同：
+
+| 状态 | 语言版本 |
+|---|---|
+| `untranslated` | 没有与当前 Markdown 和 HTML 都匹配的缓存，全部不可用 |
+| `pending` | 已排队，全部不可用 |
+| `running` | 正在翻译，全部不可用 |
+| `ready` | 返回已完成版本，源语言标识为 `zh`、`en`、`jp` 或 `und` |
+| `failed` | 翻译失败，包括等待自动重试期间，全部不可用 |
+| `deleted` | 已删除评论，仅可查看原始 Markdown，所有语言版本不可用 |
+
+非 `ready` 状态的 `source_language` 为 `und`。管理读取不创建任务或重置重试次数，
+也不等待 AI。关闭自动翻译后站长仍可检查有效缓存；公开接口关闭时仍返回原文。
+原文编辑或重渲染后立即隐藏旧缓存，查询使用同一数据库快照保证版本对应当前正文。
+完成翻译后使用管理页顶部「刷新」读取最新版本。
 
 #### `PATCH /api/admin/comments/:id`
 
@@ -780,6 +810,37 @@ Content-Type: application/json
 评论不存在返回 404，已删除评论返回 409。操作记录 `translation.refresh` 审计，
 不修改原评论、不发送通知。此接口与其他管理接口一样仅限站长，允许主 `SITE_ORIGIN`
 和 `PUBLIC_URL`，不允许额外 `TRUSTED_SITE_ORIGINS`。
+
+#### `POST /api/admin/translation/refresh`
+
+在「维护」页触发全量刷新翻译，站长确认后提交：
+
+```http
+POST /api/admin/translation/refresh
+Origin: https://comments.example.com
+Content-Type: application/json
+
+{}
+```
+
+成功返回 202：
+
+```json
+{"status":"pending","queued_count":233}
+```
+
+`queued_count` 是入队快照中的未删除评论数，可以为 0；202 仅表示入队完成，
+不表示三语翻译已经生成。操作包括尚未翻译、已完成、失败和正在执行的评论，
+清空其缓存、重试次数和旧任务租约，按当前原文重新生成三语内容。
+已删除评论跳过，原文、编辑时间和邮件通知不变。后台继续处理持久化翻译队列，
+期间公开读取回退原文，管理页各语言按钮暂不可用。
+
+需要启用 AI 翻译，否则返回 400 validation。沿用站长会话和管理 Origin 规则；
+额外 `TRUSTED_SITE_ORIGINS` 不可调用。入队与 `translation.refresh_all` 审计在
+同一事务提交，数据库错误或超时会全部回滚。该端点保持 5 秒超时，不等待 AI。
+操作不创建 `admin_jobs` 历史，不受导入/重渲染的单任务限制，也不提供任务取消接口。
+重复调用会再次重置全部译文并产生新 API 用量；已经发给上游的旧请求无法撤销用量，
+但其结果不能覆盖新一轮翻译。
 
 ### 用户管理
 

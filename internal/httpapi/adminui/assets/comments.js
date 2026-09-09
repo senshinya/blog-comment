@@ -82,6 +82,69 @@ function pageLink(pageKey, title) {
   return link;
 }
 
+function commentContent(item) {
+  const content = element("div", "comment-content");
+  const toolbar = element("div", "comment-language-bar");
+  const languages = element("div", "comment-languages");
+  languages.setAttribute("role", "group");
+  languages.setAttribute("aria-label", `评论 #${item.id} 的显示语言`);
+  const status = element("span", "translation-state");
+  status.dataset.translationStatus = "";
+  const machine = element("span", "badge badge-neutral", "机器翻译");
+  machine.dataset.machineTranslation = "";
+  machine.hidden = true;
+  const body = element("div", "comment-body", item.body_md);
+  body.dataset.commentBody = "";
+  const versions = new Map((item.translations || []).map((version) => [version.language, version]));
+  const buttons = new Map();
+  const languageTags = { zh: "zh", en: "en", jp: "ja" };
+  const statusLabels = { untranslated: "尚未翻译", pending: "翻译排队中", running: "翻译中", ready: "译文已就绪", failed: "翻译失败", deleted: "已删除，不生成译文" };
+
+  function select(language) {
+    const original = language === "original";
+    const version = versions.get(language);
+    if (!original && (!version?.available || typeof version.body_html !== "string")) return;
+    body.classList.toggle("comment-body-rendered", !original);
+    if (original) body.textContent = item.body_md;
+    // Available versions contain HTML sanitized by the admin API.
+    else body.innerHTML = version.body_html;
+    const tag = languageTags[original ? item.source_language : language];
+    if (tag) body.lang = tag;
+    else body.removeAttribute("lang");
+    machine.hidden = original || !version.is_machine_translated;
+    for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === language));
+  }
+
+  for (const [language, label] of [["original", "原文"], ["zh", "中文"], ["en", "English"], ["jp", "日本語"]]) {
+    const button = element("button", "button button-quiet comment-language", label);
+    button.type = "button";
+    button.dataset.commentLanguage = language;
+    const version = versions.get(language);
+    button.disabled = language !== "original" && (!version?.available || typeof version.body_html !== "string");
+    if (button.disabled) button.title = "此语言版本暂不可用";
+    button.addEventListener("click", () => select(language));
+    buttons.set(language, button);
+    languages.append(button);
+  }
+  status.textContent = statusLabels[item.translation_status] || statusLabels.untranslated;
+  select("original");
+  toolbar.append(languages, status, machine);
+  content.append(toolbar, body);
+  return {
+    content,
+    reset() {
+      select("original");
+      versions.clear();
+      for (const [language, button] of buttons) {
+        if (language === "original") continue;
+        button.disabled = true;
+        button.title = "翻译排队中，请稍后使用页面顶部的刷新按钮";
+      }
+      status.textContent = statusLabels.pending;
+    },
+  };
+}
+
 function commentRecord(item) {
   const article = element("article", "record comment-record");
   article.dataset.id = String(item.id);
@@ -93,7 +156,7 @@ function commentRecord(item) {
   const status = element("span", `badge ${item.deleted_at ? "badge-danger" : "badge-ok"}`, item.deleted_at ? "已删除" : "正常");
   head.append(identity, status);
 
-  const body = element("p", "comment-body", item.body_md);
+  const translation = commentContent(item);
   const meta = element("div", "record-meta");
   meta.append(pageLink(item.page_key, item.page_title), element("span", "mono", `#${item.id}`), element("time", "mono", formatTime(item.created_at)));
   if (item.parent_id) meta.append(element("span", "", `回复 #${item.parent_id}`));
@@ -118,7 +181,8 @@ function commentRecord(item) {
     setBusy(refreshTranslation, true, "正在提交…");
     try {
       await api(`/api/admin/comments/${item.id}/translation/refresh`, { method: "POST", body: {} });
-      toast("翻译已重新排队，完成后读者将看到新译文。", "success");
+      translation.reset();
+      toast("翻译已重新排队，当前显示原文；稍后使用页面顶部的刷新按钮读取新译文。", "success");
     } catch (error) {
       toast(errorMessage(error), "danger");
     } finally {
@@ -139,9 +203,9 @@ function commentRecord(item) {
     );
     if (item.parent.deleted_at) parentHead.append(element("span", "badge badge-danger", "父评论已删除"));
     parent.append(parentHead, element("p", "comment-body", item.parent.body_md));
-    article.append(head, parent, body, meta, actions);
+    article.append(head, parent, translation.content, meta, actions);
   } else {
-    article.append(head, body, meta, actions);
+    article.append(head, translation.content, meta, actions);
   }
   return article;
 }

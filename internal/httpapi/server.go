@@ -165,6 +165,7 @@ func registerAdminAPI(api *gin.RouterGroup, d Deps) {
 	api.GET("/translation/config", handlers.translationConfig)
 	api.PUT("/translation/config", handlers.saveTranslationConfig)
 	api.POST("/translation/check", handlers.checkTranslation)
+	api.POST("/translation/refresh", handlers.refreshAllCommentTranslations)
 	api.GET("/overview", handlers.overview)
 	api.POST("/audit/query", handlers.auditQuery)
 	api.POST("/comments/query", handlers.commentsQuery)

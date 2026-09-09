@@ -151,3 +151,13 @@ func (s *Store) RefreshCommentTranslation(ctx context.Context, id int64) error {
 	}
 	return nil
 }
+
+// RefreshAllCommentTranslations queues a snapshot of every live comment and invalidates old leases.
+// Call within the owner's audited transaction; translation requests run later in the worker.
+func (s *Store) RefreshAllCommentTranslations(ctx context.Context) (int64, error) {
+	tag, err := s.db.Exec(ctx, `INSERT INTO comment_translations(comment_id,source_md,source_html)
+ SELECT id,body_md,body_html FROM comments WHERE deleted_at IS NULL ORDER BY id
+ ON CONFLICT(comment_id) DO UPDATE SET source_md=excluded.source_md,source_html=excluded.source_html,
+ status='pending',attempts=0,next_attempt_at=now(),lease_until=NULL,lease_token='',source_language='und',bodies='{}',updated_at=now()`)
+	return tag.RowsAffected(), err
+}

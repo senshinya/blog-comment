@@ -37,7 +37,7 @@ func registerAdminPages(r *gin.Engine, d Deps) {
 		path, name, title, eyebrow, description string
 	}{
 		{"/admin", "overview", "概览", "今日工作台", "先看异常，再处理需要站长介入的事项。"},
-		{"/admin/comments", "comments", "评论", "内容管理", "搜索、删除或恢复评论，正文始终按纯文本显示。"},
+		{"/admin/comments", "comments", "评论", "内容管理", "管理评论与原始 Markdown，切换查看已生成的各语言版本。"},
 		{"/admin/users", "users", "用户", "身份与权限", "按 login、GitHub ID 或完整邮箱定位用户。"},
 		{"/admin/outbox", "mail", "邮件", "投递队列", "查看完整收件邮箱与安全投递状态。"},
 		{"/admin/jobs", "jobs", "维护任务", "后台作业", "预演导入、执行正式任务并观察持久化进度。"},

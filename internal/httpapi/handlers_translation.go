@@ -59,3 +59,12 @@ func (h *adminHandlers) refreshCommentTranslation(c *gin.Context) {
 	}
 	c.JSON(http.StatusAccepted, gin.H{"status": "pending"})
 }
+
+func (h *adminHandlers) refreshAllCommentTranslations(c *gin.Context) {
+	count, err := h.service.RefreshAllCommentTranslations(c.Request.Context(), actorFrom(c), requestID(c))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"status": "pending", "queued_count": count})
+}

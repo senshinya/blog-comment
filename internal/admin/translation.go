@@ -91,3 +91,31 @@ func (s *Service) RefreshCommentTranslation(ctx context.Context, actor Actor, co
 		return tx.InsertAdminAudit(ctx, store.AdminAudit{ActorUserID: actor.UserID, Action: "translation.refresh", ResourceType: "comment", ResourceID: &resourceID, Outcome: "succeeded", RequestID: requestID})
 	})
 }
+
+func (s *Service) RefreshAllCommentTranslations(ctx context.Context, actor Actor, requestID string) (int64, error) {
+	if err := actor.requireOwner(); err != nil {
+		return 0, err
+	}
+	if safeRequestID(requestID) == "" {
+		return 0, apperr.Invalid("request_id", "格式不正确")
+	}
+	var count int64
+	err := s.Store.Tx(ctx, func(tx *store.Store) error {
+		settings, err := tx.TranslationSettingsForShare(ctx)
+		if err != nil {
+			return err
+		}
+		if !settings.Enabled {
+			return apperr.Invalid("translation", "请先在系统页配置并启用 AI 翻译")
+		}
+		count, err = tx.RefreshAllCommentTranslations(ctx)
+		if err != nil {
+			return err
+		}
+		return tx.InsertAdminAudit(ctx, store.AdminAudit{ActorUserID: actor.UserID, Action: "translation.refresh_all", ResourceType: "system", Outcome: "succeeded", RequestID: requestID, Metadata: map[string]any{"queued_count": count}})
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}

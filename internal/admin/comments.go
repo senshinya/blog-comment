@@ -36,17 +36,27 @@ type CommentAuthor struct {
 }
 
 type CommentEntry struct {
-	ID        int64                 `json:"id"`
-	ParentID  *int64                `json:"parent_id"`
-	Depth     int                   `json:"depth"`
-	BodyMD    string                `json:"body_md"`
-	PageKey   string                `json:"page_key"`
-	PageTitle string                `json:"page_title"`
-	Author    CommentAuthor         `json:"author"`
-	CreatedAt time.Time             `json:"created_at"`
-	EditedAt  *time.Time            `json:"edited_at"`
-	DeletedAt *time.Time            `json:"deleted_at"`
-	Parent    *CommentParentContext `json:"parent,omitempty"`
+	ID                int64                    `json:"id"`
+	ParentID          *int64                   `json:"parent_id"`
+	Depth             int                      `json:"depth"`
+	BodyMD            string                   `json:"body_md"`
+	PageKey           string                   `json:"page_key"`
+	PageTitle         string                   `json:"page_title"`
+	Author            CommentAuthor            `json:"author"`
+	CreatedAt         time.Time                `json:"created_at"`
+	EditedAt          *time.Time               `json:"edited_at"`
+	DeletedAt         *time.Time               `json:"deleted_at"`
+	Parent            *CommentParentContext    `json:"parent,omitempty"`
+	SourceLanguage    string                   `json:"source_language"`
+	TranslationStatus string                   `json:"translation_status"`
+	Translations      []CommentLanguageVersion `json:"translations"`
+}
+
+type CommentLanguageVersion struct {
+	Language            string `json:"language"`
+	Available           bool   `json:"available"`
+	IsMachineTranslated bool   `json:"is_machine_translated"`
+	BodyHTML            string `json:"body_html,omitempty"`
 }
 
 type CommentParentAuthor struct {
@@ -198,6 +208,23 @@ func commentEntry(row store.AdminCommentRow) CommentEntry {
 			Name: row.AuthorName, AvatarURL: safeGitHubAvatar(row.AuthorAvatarURL),
 		},
 		CreatedAt: row.CreatedAt, EditedAt: row.EditedAt, DeletedAt: row.DeletedAt,
+		SourceLanguage: row.SourceLanguage, TranslationStatus: row.TranslationStatus,
+		Translations: make([]CommentLanguageVersion, 0, 3),
+	}
+	for _, language := range []string{"zh", "en", "jp"} {
+		version := CommentLanguageVersion{Language: language}
+		if row.TranslationStatus == "ready" && row.DeletedAt == nil {
+			body := row.TranslationBodies[language]
+			if language == row.SourceLanguage {
+				body = row.OriginalHTML
+			}
+			if strings.TrimSpace(body) != "" {
+				version.Available = true
+				version.BodyHTML = body
+				version.IsMachineTranslated = language != row.SourceLanguage
+			}
+		}
+		entry.Translations = append(entry.Translations, version)
 	}
 	if row.Parent != nil {
 		entry.Parent = &CommentParentContext{

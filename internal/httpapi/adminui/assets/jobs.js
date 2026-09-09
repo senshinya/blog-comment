@@ -9,6 +9,8 @@ const list = document.querySelector("[data-job-list]");
 const detail = document.querySelector("[data-job-detail]");
 const more = document.querySelector("[data-load-more]");
 const commentTotal = document.querySelector("[data-comment-total]");
+const translationRefresh = document.querySelector("[data-translation-bulk-refresh]");
+const translationStatus = document.querySelector("[data-translation-bulk-status]");
 let cursor = 0;
 let selectedID = 0;
 let selectedJob = null;
@@ -248,6 +250,33 @@ async function enqueueImport(dryRun, control) {
 
 importForm.addEventListener("submit", (event) => { event.preventDefault(); enqueueImport(true, importForm.querySelector("[data-dry-run]")); });
 formalButton.addEventListener("click", () => enqueueImport(false, formalButton));
+translationRefresh.addEventListener("click", async () => {
+  if (translationRefresh.disabled) return;
+  setBusy(translationRefresh, true, "等待确认…");
+  try {
+    const confirmed = await confirmAction({
+      title: "全量刷新翻译？",
+      description: "全部未删除评论将重新排队翻译。现有译文缓存会清空，生成完成前回退为原文；此操作会调用翻译 API 并产生相应费用。",
+      confirmLabel: "全量刷新翻译",
+      danger: true,
+    });
+    if (!confirmed) return;
+    translationRefresh.textContent = "正在提交…";
+    const result = await api("/api/admin/translation/refresh", { method: "POST", body: {} });
+    translationStatus.className = "translation-help";
+    translationStatus.textContent = `已将 ${result.queued_count} 条评论加入翻译队列。后台将逐条生成译文；可稍后在评论页刷新查看。`;
+    translationStatus.hidden = false;
+    toast("全量翻译刷新已排队", "success");
+  } catch (error) {
+    translationStatus.className = "inline-error";
+    translationStatus.textContent = errorMessage(error);
+    translationStatus.hidden = false;
+    toast(errorMessage(error), "danger");
+  } finally {
+    setBusy(translationRefresh, false);
+    translationRefresh.focus();
+  }
+});
 rerenderForm.addEventListener("submit", async (event) => {
   event.preventDefault(); const batch = Number(new FormData(rerenderForm).get("batch")); const error = rerenderForm.querySelector('[data-field-error="batch"]'); error.textContent = "";
   if (!Number.isInteger(batch) || batch < 1 || batch > 10000) { error.textContent = "Batch 必须在 1–10000 之间"; rerenderForm.elements.batch.focus(); return; }

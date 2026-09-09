@@ -67,23 +67,28 @@ type AdminCommentParentRow struct {
 	DeletedAt   *time.Time
 }
 
-// AdminCommentRow 只投影管理列表需要的安全字段；不读取 body_html 或用户邮箱。
+// AdminCommentRow includes only management fields and translations matching the current source.
+// OriginalHTML and cached bodies are internal inputs to the admin response projection.
 type AdminCommentRow struct {
-	ID              int64
-	ParentID        *int64
-	Depth           int
-	BodyMD          string
-	CreatedAt       time.Time
-	EditedAt        *time.Time
-	DeletedAt       *time.Time
-	PageKey         string
-	PageTitle       string
-	AuthorID        int64
-	AuthorGitHubID  int64
-	AuthorLogin     string
-	AuthorName      string
-	AuthorAvatarURL string
-	Parent          *AdminCommentParentRow
+	ID                int64
+	ParentID          *int64
+	Depth             int
+	BodyMD            string
+	CreatedAt         time.Time
+	EditedAt          *time.Time
+	DeletedAt         *time.Time
+	PageKey           string
+	PageTitle         string
+	AuthorID          int64
+	AuthorGitHubID    int64
+	AuthorLogin       string
+	AuthorName        string
+	AuthorAvatarURL   string
+	Parent            *AdminCommentParentRow
+	OriginalHTML      string            `json:"-"`
+	TranslationStatus string            `json:"-"`
+	SourceLanguage    string            `json:"-"`
+	TranslationBodies map[string]string `json:"-"`
 }
 
 // QueryAdminComments 按 ID 倒序查询评论。Search 中 SQL 通配符按普通字符处理。
@@ -96,12 +101,18 @@ func (s *Store) QueryAdminComments(ctx context.Context, q AdminCommentQuery) ([]
 		SELECT c.id, c.parent_id, c.depth, c.body_md, c.created_at, c.edited_at, c.deleted_at,
 		       p.key, p.title, u.id, u.github_id, u.login, u.name, u.avatar_url,
 		       parent.id, parent.body_md, parent.created_at, parent.deleted_at,
-		       parent_author.login, parent_author.name
+		       parent_author.login, parent_author.name,
+		       CASE WHEN t.status = 'ready' THEN c.body_html ELSE '' END,
+		       CASE WHEN c.deleted_at IS NOT NULL THEN 'deleted' ELSE COALESCE(t.status, 'untranslated') END,
+		       CASE WHEN t.status = 'ready' THEN t.source_language ELSE 'und' END,
+		       CASE WHEN t.status = 'ready' THEN t.bodies ELSE '{}'::jsonb END
 		FROM comments c
 		JOIN pages p ON p.id = c.page_id
 		JOIN users u ON u.id = c.user_id
 		LEFT JOIN comments parent ON parent.id = c.parent_id
 		LEFT JOIN users parent_author ON parent_author.id = parent.user_id
+		LEFT JOIN comment_translations t ON t.comment_id = c.id AND c.deleted_at IS NULL
+		  AND t.source_md = c.body_md AND t.source_html = c.body_html
 		WHERE ($1 = '' OR c.body_md ILIKE $1 ESCAPE '\' OR u.login ILIKE $1 ESCAPE '\' OR p.key ILIKE $1 ESCAPE '\')
 		  AND ($2 = '' OR ($2 = 'live' AND c.deleted_at IS NULL) OR ($2 = 'deleted' AND c.deleted_at IS NOT NULL))
 		  AND ($3 = '' OR p.key = $3)
@@ -136,6 +147,7 @@ func scanAdminComments(rows pgx.Rows) ([]AdminCommentRow, error) {
 			&row.ID, &row.ParentID, &row.Depth, &row.BodyMD, &row.CreatedAt, &row.EditedAt, &row.DeletedAt,
 			&row.PageKey, &row.PageTitle, &row.AuthorID, &row.AuthorGitHubID, &row.AuthorLogin, &row.AuthorName, &row.AuthorAvatarURL,
 			&parentID, &parentBody, &parentCreatedAt, &parentDeletedAt, &parentAuthorLogin, &parentAuthorName,
+			&row.OriginalHTML, &row.TranslationStatus, &row.SourceLanguage, &row.TranslationBodies,
 		); err != nil {
 			return nil, err
 		}
